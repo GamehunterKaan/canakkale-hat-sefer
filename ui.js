@@ -76,8 +76,6 @@ function showScreen(name) {
   if (name === 'schedule') highlightNextTimes();
   if (name === 'stops') {
     renderStopsList();
-    const input = document.getElementById('stop-search-input');
-    if (input) setTimeout(() => input.focus(), 0);
   }
 }
 

@@ -304,14 +304,15 @@ try {
     const context = vm.createContext({
       document: { getElementById: id => elements.get(id), createElement: () => new Element() },
       getSchedule: () => data, scheduleForDay, schedDepartures, todayParts: () => day, _schedFrame, _tmMin,
-      renderScheduleHealth() {}, highlightNextTimes() {}, schedDayLabel: label => label,
+      renderScheduleHealth() {}, highlightNextTimes() {}, SCHED_DAY_LABELS_EN: {},
       switchSchedTab: id => { activeTab = id; }, t: createT(() => 'tr'),
-      esc: value => String(value), liveEnabled: () => true,
+      esc: value => String(value), liveEnabled: () => true, lang: () => 'tr',
       getPathCache: () => network.paths, expressBase: () => null, schedCodeNorm: s => s,
     });
     vm.runInContext(ui.slice(ui.indexOf('const schedNowMins'), ui.indexOf('// ── Schedule tab')), context);
     vm.runInContext(ui.slice(ui.indexOf('function renderSchedule()'), ui.indexOf('function highlightNextTimes()')), context);
     // The colour lookup the app builds from schedule.json's routes.
+    vm.runInContext(ui.slice(ui.indexOf('function schedDayLabel('), ui.indexOf('// Active UI language.')), context);
     vm.runInContext(ui.slice(ui.indexOf('let kentkartRouteMap = null;'), ui.indexOf('// Independent of schedule.json')), context);
     context.setSchedule = () => {};
     vm.runInContext('applyScheduleData(getSchedule())', context);
@@ -325,10 +326,27 @@ try {
     assert.ok(c960.includes('>Ç960</span>'), 'line code');
     assert.ok(c960.includes(`trackRoute('Ç960')`), 'live tracker button');
     assert.ok(c960.includes('class="sched-line-pdf" href="' + printUrl('c960', 'hafta_ici') + '"'), 'printable timetable');
-    // Friday: the lines with a cuma timetable link to it.
+    // Day-of-week timetables are not tabs: on Friday they are merged into the
+    // weekday tab, where their lines say so and link to them.
+    const tabs = () => elements.get('schedTabs').children.map(b => b.dataset.sid);
+    assert.deepEqual(tabs(), ['weekday', 'weekend']);
     const fridayCode = Object.keys(friday.routes)[0];
     const fridayCard = cards().find(c => c.dataset.code === fridayCode).innerHTML;
     assert.ok(fridayCard.includes(printUrl(friday.routes[fridayCode].slug, 'cuma')), fridayCode);
+    assert.ok(fridayCard.includes('Bugün Cuma sefer saatleri geçerli.'), fridayCard);
+    assert.ok(!c960.includes('sched-override-note'), 'lines without a Friday timetable have no note');
+    // Thursday: the weekday times, and a link to the Friday ones.
+    day = { year: 2026, mmdd: '12-03', isWeekend: false };
+    vm.runInContext('renderSchedule()', context);
+    assert.deepEqual(tabs(), ['weekday', 'weekend']);
+    const thursdayCard = cards().find(c => c.dataset.code === fridayCode).innerHTML;
+    assert.ok(thursdayCard.includes('Cuma günleri farklı saatlerle çalışır.'), thursdayCard);
+    assert.ok(thursdayCard.includes('href="' + printUrl(friday.routes[fridayCode].slug, 'cuma') + '"'));
+    assert.ok(thursdayCard.includes('href="' + printUrl(friday.routes[fridayCode].slug, 'hafta_ici') + '"'));
+    // Every line gets its tracker button, even before the route data has loaded.
+    context.getPathCache = () => [];
+    vm.runInContext('renderSchedule()', context);
+    assert.ok(cards().every(c => c.innerHTML.includes('trackRoute(')));
     // Without live tracking there is no tracker button.
     context.liveEnabled = () => false;
     day = { year: 2026, mmdd: '12-06', isWeekend: true };

@@ -37,8 +37,9 @@ const LINES_TTL_MS = 60 * 60 * 1000;    // re-read the line list hourly
 const LINES_RETRY_MS = 60 * 1000;       // …or a minute after a failed read
 const MEMO_MAX = 200;                    // bound on cached lines per instance
 const FAIL_MS = 2000;                    // a failed line is asked again this soon
+const STALE_MS = 60 * 1000;              // an older answer is served while a fresh one is fetched
 const UPSTREAM_TRIES = 2;                // the upstream now and then drops a connection
-const UPSTREAM_TIMEOUT_MS = 3000;        // …which then hangs ~3.5 s; answers take ~0.5-1.3 s
+const UPSTREAM_TIMEOUT_MS = 5000;        // from Cloudflare it answers in ~1-5 s (0.8 s elsewhere)
 
 function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');
@@ -91,15 +92,33 @@ async function knownLines(state, now, fetchImpl) {
   return state.lines.set;
 }
 
-// One line's vehicles, from the instance's memory, else the edge cache, else
-// upstream. null when the upstream fails or answers something that is not
-// its vehicle list; a failure is remembered only for FAIL_MS, so one dropped
-// connection doesn't blank a line for everyone for the full CACHE_SECONDS.
+// One line's vehicles: null when the upstream fails or answers something that
+// is not its vehicle list. From Cloudflare the municipality's server is slow
+// and erratic (1-5 s, sometimes nothing), so the instance keeps each line's
+// last answer: under CACHE_SECONDS old it is served as is; under STALE_MS it
+// is served at once while a fresh one is fetched in the background
+// (ctx.waitUntil, so it finishes even if the client gives up). Only a line
+// with nothing recent waits for upstream. A failure is remembered for
+// FAIL_MS, and never replaces a good answer.
 async function lineVehicles(slug, ctx, deps) {
   const { state = shared, now = Date.now() } = deps;
   state.errors ??= new Map();
   const hit = state.memo.get(slug);
-  if (hit && now - hit.at < hit.ttl) return hit.value;
+  const age = hit ? now - hit.at : Infinity;
+  if (hit?.value && age < CACHE_SECONDS * 1000) return hit.value;
+  if (hit?.value && age < STALE_MS && ctx?.waitUntil) {
+    if (!(hit.refreshing > now)) {
+      hit.refreshing = now + UPSTREAM_TRIES * UPSTREAM_TIMEOUT_MS;   // one refresh at a time
+      ctx.waitUntil(freshLine(slug, ctx, deps, state));
+    }
+    return hit.value;
+  }
+  if (!hit?.value && age < FAIL_MS) return null;
+  return (await freshLine(slug, ctx, deps, state)) ?? (age < STALE_MS ? hit.value : null);
+}
+
+// Ask upstream for a line and remember what came back (settled values only).
+async function freshLine(slug, ctx, deps, state) {
   let value;
   try {
     value = await fetchLine(slug, ctx, deps);
@@ -110,9 +129,16 @@ async function lineVehicles(slug, ctx, deps) {
     state.errors.set(slug, describe(e));
     value = null;
   }
-  if (value) state.errors.delete(slug);
-  if (state.memo.size >= MEMO_MAX) state.memo.clear();
-  state.memo.set(slug, { at: now, ttl: value ? CACHE_SECONDS * 1000 : FAIL_MS, value });
+  const at = deps.now ?? Date.now(), hit = state.memo.get(slug);
+  if (value) {
+    state.errors.delete(slug);
+    if (state.memo.size >= MEMO_MAX) state.memo.clear();
+    state.memo.set(slug, { at, value });
+  } else if (!hit?.value) {
+    state.memo.set(slug, { at, value: null });
+  } else {
+    hit.refreshing = 0;                  // keep the good answer; try again next time
+  }
   return value;
 }
 

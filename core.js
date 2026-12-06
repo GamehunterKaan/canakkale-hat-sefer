@@ -968,7 +968,7 @@ export const lastBusRunning = (onRoad, buses) => (buses ? buses.length > 0 : onR
 // = live tracking off: every caller then falls back to the timetable.
 export const LIVE_API_BASE = 'https://canakkale-hat-sefer-live.17bus-notify.workers.dev';
 export const LIVE_REFRESH_MS = 15000;
-const LIVE_TIMEOUT_MS = 9000;     // the worker may retry a dropped upstream call (2 × 3 s)
+const LIVE_TIMEOUT_MS = 12000;    // a cold line may take the worker two upstream tries (2 × 5 s)
 const LIVE_BATCH = 20;
 const LIVE_OFF_ROUTE_M = 150;    // farther than this from its direction's shape = not on the route
 const LIVE_AT_STOP_M = 40;       // within this of a stop along the shape = at it

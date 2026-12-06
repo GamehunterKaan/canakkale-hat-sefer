@@ -132,6 +132,32 @@ await test('each instance reuses a line\'s answer for 10 s, even without the edg
   assert.equal(u.vehicleCalls(), 6, 'then asked again');
 });
 
+await test('a recent answer is served at once while a fresh one is fetched in the background', async () => {
+  const u = upstream({ c9: [sample, 502, 502, { araclar: [{ id: 'new', yon: '1', lat: 40.2, lng: 26.5 }] }] }, { edgeCache: false });
+  const real = u.deps.fetchImpl;
+  let gate = null;                       // while set, upstream waits for it
+  u.deps.fetchImpl = async url => { if (gate) await gate.promise; return real(url); };
+  const hold = () => { let open; gate = { promise: new Promise(r => { open = r; }), open }; };
+  const pending = [], ctx = { waitUntil: p => pending.push(p) };
+  const ask = async () => (await (await handle(req('/api/araclar?hatlar=c9'), env, ctx, u.deps)).json()).hatlar.c9;
+  assert.equal((await ask()).araclar.length, 2, 'cold: waits for upstream');
+  u.deps.now += 15000;
+  hold();
+  assert.equal((await ask()).araclar.length, 2, 'stale: answered straight away…');
+  assert.equal(pending.length, 1, '…and refreshed in the background');
+  assert.equal((await ask()).araclar.length, 2);
+  assert.equal(pending.length, 1, 'one refresh at a time');
+  gate.open(); gate = null;
+  await Promise.all(pending);
+  assert.equal((await ask()).araclar.length, 2, 'a failed refresh keeps the good answer');
+  assert.equal(pending.length, 2, 'and the next request tries again');
+  await Promise.all(pending);
+  assert.equal((await ask())?.araclar[0].id, 'new', 'then the fresh answer is served');
+  u.deps.now += 61000;
+  u.deps.fetchImpl = async () => { throw new Error('down'); };
+  assert.equal(await ask(), null, 'nothing older than a minute is passed off as live');
+});
+
 await test('a request never waits on another request\'s fetch', async () => {
   // On Workers a cancelled request takes its fetches with it: anything else
   // waiting on them would hang and be killed with a bare 500.

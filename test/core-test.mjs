@@ -36,6 +36,9 @@ for (const g of ['document', 'window', 'localStorage', 'L']) {
 }
 
 const core = await import('../core.js');
+// Live positions come from the network: off here, so plans are deterministic
+// (test/live-test.mjs covers live with a stubbed endpoint).
+core.setLiveApiBase('');
 ck('core.js imports under bare node', typeof core === 'object');
 ck('core.js exports a usable surface', Object.keys(core).length > 20, Object.keys(core).length + ' exports');
 

@@ -174,7 +174,7 @@ data/stops.json      data/schedule.json           data/places.json
                                             never cached)
 ```
 
-Everything runs in the browser. No backend, no database, no user accounts. The hourly Actions cron reads the municipality's transit site and rewrites the static data when its content changes. Live bus positions come from the municipality's vehicle API through a small Cloudflare Worker ([`live-proxy/`](live-proxy/README.md)), because that API sends no CORS headers; it relays only that endpoint. Live tracking is off until `LIVE_API_BASE` in `core.js` points at the deployed worker, and every live feature falls back to the timetable when it is off or unreachable.
+Everything runs in the browser. No backend, no database, no user accounts. The hourly Actions cron reads the municipality's transit site and rewrites the static data when its content changes. Live bus positions come from the municipality's vehicle API through a small Cloudflare Worker ([`live-proxy/`](live-proxy/README.md)), because that API sends no CORS headers; it relays only that endpoint. `LIVE_API_BASE` in `core.js` points at the deployed worker (an empty string turns live tracking off), and every live feature falls back to the timetable when it is off or unreachable.
 
 ### Transit data verification and recovery
 

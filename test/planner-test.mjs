@@ -46,6 +46,9 @@ import {
   GUIDED_ARRIVE_M, GUIDED_BOARDED_M,
   scheduleForDay, todayParts,
 } from '../core.js';
+import { setLiveApiBase } from '../core.js';
+// Live positions come from the network: off, so plans follow the timetable only.
+setLiveApiBase('');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const stopsData = JSON.parse(fs.readFileSync(path.join(ROOT, 'data/stops.json'), 'utf8'));

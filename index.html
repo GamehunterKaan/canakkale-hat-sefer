@@ -146,9 +146,9 @@
     .ic.fill { fill: currentColor; }
     .ic.sm { width: 1em; height: 1em; }
     .ic.lg { width: 1.35em; height: 1.35em; }
-    ::-webkit-scrollbar { width: 10px; height: 10px; }
-    ::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
-    ::-webkit-scrollbar-track { background: transparent; }
+    /* No visible scrollbars anywhere: panels still scroll by touch, wheel and keyboard. */
+    * { scrollbar-width: none; }
+    ::-webkit-scrollbar { display: none; }
 
     /* Section headings — one style everywhere a list is labelled. */
     .stops-section-title, .sd-routes-title, .result-header, .trip-section-title,
@@ -391,10 +391,9 @@
     /* ── Seferler (schedule) ──────────────────────────────────────────────── */
     #scr-schedule { overflow: hidden; }
     .s-tabs {
-      display: flex; gap: 6px; flex-shrink: 0; overflow-x: auto; scrollbar-width: none;
+      display: flex; gap: 6px; flex-shrink: 0; overflow-x: auto;
       padding: 10px 14px; background: var(--surface); border-bottom: 1px solid var(--line);
     }
-    .s-tabs::-webkit-scrollbar { display: none; }
     .s-tabs:empty { display: none; }
     .s-tab-btn {
       flex: 0 0 auto; padding: 7px 14px; border-radius: 999px; white-space: nowrap;
@@ -542,8 +541,7 @@
     }
     .p-results { flex: 1; overflow-y: auto; padding: 4px 12px 20px; min-height: 0; }
     /* Recent destinations */
-    .chip-row { display: flex; gap: 6px; overflow-x: auto; padding: 10px 12px 0; flex-shrink: 0; scrollbar-width: none; }
-    .chip-row::-webkit-scrollbar { display: none; }
+    .chip-row { display: flex; gap: 6px; overflow-x: auto; padding: 10px 12px 0; flex-shrink: 0; }
     .chip-row .chip-label { font-size: var(--fs-xs); color: var(--text-3); font-weight: 700; align-self: center; flex-shrink: 0; padding-right: 2px; display: inline-flex; align-items: center; gap: 4px; }
     .chip {
       display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 6px 6px 6px 11px;

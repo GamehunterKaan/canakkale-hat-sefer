@@ -167,7 +167,12 @@ function fetchUpstream(url, fetchImpl) {
       for (const c of ctrls) c.abort();
       resolve(value);
     };
-    const deadline = setTimeout(() => finish(null), UPSTREAM_DEADLINE_MS);
+    // Why each request that did not win ended, for Workers Logs.
+    const t0 = Date.now(), why = [];
+    const deadline = setTimeout(() => {
+      if (!done) console.warn('upstream gave up', url, `${UPSTREAM_DEADLINE_MS} ms`, why.join('; ') || 'all requests hung');
+      finish(null);
+    }, UPSTREAM_DEADLINE_MS);
     const launch = () => {
       if (done || started >= UPSTREAM_TRIES) return;
       started++;
@@ -178,10 +183,21 @@ function fetchUpstream(url, fetchImpl) {
       (async () => {
         try {
           const res = await fetchImpl(url, { headers: UA, signal: ctrl.signal });
-          if (res.ok) return finish(await res.json());
-          if (res.status < 500) return finish(null);
-        } catch { /* counted below */ }
-        if (++failed >= UPSTREAM_TRIES) return finish(null);
+          if (res.ok) {
+            const body = await res.json();
+            if (why.length) console.warn('upstream recovered', url, `${Date.now() - t0} ms`, why.join('; '));
+            return finish(body);
+          }
+          if (res.status < 500) { console.warn('upstream refused', url, `HTTP ${res.status}`); return finish(null); }
+          why.push(`HTTP ${res.status} after ${Date.now() - t0} ms`);
+        } catch (e) {
+          if (done) return;                          // cancelled: another request won
+          why.push(`${describe(e)} after ${Date.now() - t0} ms`);
+        }
+        if (++failed >= UPSTREAM_TRIES) {
+          console.warn('upstream failed', url, why.join('; '));
+          return finish(null);
+        }
         launch();
       })();
     };

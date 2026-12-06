@@ -976,7 +976,7 @@ export function liveAgeSec(buses, now = Date.now()) {
   const seen = (buses || []).map(b => b.seenAt).filter(Number.isFinite);
   return seen.length ? Math.max(0, Math.round((now - Math.min(...seen)) / 1000)) : null;
 }
-const LIVE_TIMEOUT_MS = 12000;    // a cold line may take the worker two upstream tries (2 × 5 s)
+const LIVE_TIMEOUT_MS = 8000;     // the worker gives up on the municipality after 6 s
 const LIVE_BATCH = 20;
 const LIVE_OFF_ROUTE_M = 150;    // farther than this from its direction's shape = not on the route
 const LIVE_AT_STOP_M = 40;       // within this of a stop along the shape = at it

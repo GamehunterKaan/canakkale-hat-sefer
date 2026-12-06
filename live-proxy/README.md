@@ -7,10 +7,13 @@ Cloudflare Worker relays that one endpoint, adds the headers, and caches each
 line for 10 seconds so everyone watching a line shares one upstream request.
 It relays nothing else.
 
-From Cloudflare the municipality's server is slow and erratic (1-5 s, now and
-then no answer). So the worker keeps each line's last answer and, while it is
-under a minute old, answers with it at once and refreshes it in the
-background; `at` says when the positions were read and `now` what time the
+From Cloudflare the municipality's server either answers in about 1-2 s or
+not at all: a request hangs, and a new one then answers. So a request that
+has not answered in 1.5 s gets a second one alongside (a third after another
+1.5 s); the first answer wins and the worker gives up after 6 s. It also
+keeps each line's last answer (in the edge cache for the whole Cloudflare
+location, and in each instance's memory) and, while it is under a minute
+old, answers with it at once and refreshes it in the background; `at` says when the positions were read and `now` what time the
 worker answered, so the app can show their age without trusting the phone's
 clock (it fades positions over 40 s old).
 

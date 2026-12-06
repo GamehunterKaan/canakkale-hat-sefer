@@ -38,8 +38,12 @@ const LINES_RETRY_MS = 60 * 1000;       // …or a minute after a failed read
 const MEMO_MAX = 200;                    // bound on cached lines per instance
 const FAIL_MS = 2000;                    // a failed line is asked again this soon
 const STALE_MS = 60 * 1000;              // an older answer is served while a fresh one is fetched
-const UPSTREAM_TRIES = 2;                // the upstream now and then drops a connection
-const UPSTREAM_TIMEOUT_MS = 5000;        // from Cloudflare it answers in ~1-5 s (0.8 s elsewhere)
+// From Cloudflare the municipality's server either answers in ~1-2 s or not
+// at all (a request hangs; a new one then answers). So a request that has
+// not answered in UPSTREAM_HEDGE_MS gets company rather than a long wait.
+const UPSTREAM_TRIES = 3;                // requests per fetch, at most
+const UPSTREAM_HEDGE_MS = 1500;          // start the next one if none has answered by then
+const UPSTREAM_DEADLINE_MS = 6000;       // give up altogether
 
 function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');
@@ -103,12 +107,18 @@ async function knownLines(state, now, fetchImpl) {
 async function lineVehicles(slug, ctx, deps) {
   const { state = shared, now = Date.now() } = deps;
   state.errors ??= new Map();
-  const hit = state.memo.get(slug);
+  let hit = state.memo.get(slug);
+  // Not fresh here: another instance at this Cloudflare location may have a
+  // newer answer in the edge cache (custom domains only).
+  if (!(hit?.value && now - hit.at < CACHE_SECONDS * 1000)) {
+    const edge = await edgeGet(slug, deps);
+    if (edge && !(hit?.value && hit.at >= edge.at)) state.memo.set(slug, hit = { at: edge.at, value: edge });
+  }
   const age = hit ? now - hit.at : Infinity;
   if (hit?.value && age < CACHE_SECONDS * 1000) return hit.value;
   if (hit?.value && age < STALE_MS && ctx?.waitUntil) {
     if (!(hit.refreshing > now)) {
-      hit.refreshing = now + UPSTREAM_TRIES * UPSTREAM_TIMEOUT_MS;   // one refresh at a time
+      hit.refreshing = now + UPSTREAM_DEADLINE_MS;                   // one refresh at a time
       ctx.waitUntil(freshLine(slug, ctx, deps, state));
     }
     return hit.value;
@@ -123,55 +133,92 @@ async function freshLine(slug, ctx, deps, state) {
   try {
     value = await fetchLine(slug, ctx, deps);
   } catch (e) {
-    // Anything thrown on the way (cache, upstream body…) is this line's
-    // failure, not the request's: logged for `wrangler tail`, kept for the reply.
+    // Anything thrown on the way is this line's failure, not the request's:
+    // logged for `wrangler tail` / Workers Logs, kept for the reply.
     console.error('line', slug, e);
     state.errors.set(slug, describe(e));
     value = null;
   }
-  const at = deps.now ?? Date.now(), hit = state.memo.get(slug);
+  const hit = state.memo.get(slug);
   if (value) {
     state.errors.delete(slug);
     if (state.memo.size >= MEMO_MAX) state.memo.clear();
-    state.memo.set(slug, { at, value });
+    state.memo.set(slug, { at: value.at, value });
   } else if (!hit?.value) {
-    state.memo.set(slug, { at, value: null });
+    state.memo.set(slug, { at: deps.now ?? Date.now(), value: null });
   } else {
     hit.refreshing = 0;                  // keep the good answer; try again next time
   }
   return value;
 }
 
-// The upstream's answer, tried again once when the connection fails, times
-// out or the server errors. A 4xx is an answer, not a hiccup: not retried.
-async function fetchUpstream(url, fetchImpl) {
-  for (let i = 1; ; i++) {
-    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), UPSTREAM_TIMEOUT_MS);
-    try {
-      const res = await fetchImpl(url, { headers: UA, signal: ctrl.signal });
-      if (res.ok) return await res.json();
-      if (res.status < 500 || i >= UPSTREAM_TRIES) return null;
-    } catch {
-      if (i >= UPSTREAM_TRIES) return null;
-    } finally { clearTimeout(timer); }
+// The upstream's JSON, or null. Requests are hedged: one that has not
+// answered within UPSTREAM_HEDGE_MS, or that failed (connection error, 5xx,
+// unreadable body), gets another one started, up to UPSTREAM_TRIES; the first
+// good answer wins and the rest are cancelled. A 4xx is an answer: null.
+function fetchUpstream(url, fetchImpl) {
+  return new Promise(resolve => {
+    const ctrls = [];
+    let started = 0, failed = 0, done = false, hedge = null;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      clearTimeout(hedge); clearTimeout(deadline);
+      for (const c of ctrls) c.abort();
+      resolve(value);
+    };
+    const deadline = setTimeout(() => finish(null), UPSTREAM_DEADLINE_MS);
+    const launch = () => {
+      if (done || started >= UPSTREAM_TRIES) return;
+      started++;
+      const ctrl = new AbortController();
+      ctrls.push(ctrl);
+      clearTimeout(hedge);
+      hedge = setTimeout(launch, UPSTREAM_HEDGE_MS);
+      (async () => {
+        try {
+          const res = await fetchImpl(url, { headers: UA, signal: ctrl.signal });
+          if (res.ok) return finish(await res.json());
+          if (res.status < 500) return finish(null);
+        } catch { /* counted below */ }
+        if (++failed >= UPSTREAM_TRIES) return finish(null);
+        launch();
+      })();
+    };
+    launch();
+  });
+}
+
+const edgeKey = slug => new Request(`${UPSTREAM}/api/hatlar/${slug}/araclar`);
+
+// The line's answer in this location's edge cache, or null. A cache that
+// misbehaves is a miss, never an error.
+async function edgeGet(slug, { cache = globalThis.caches?.default }) {
+  if (!cache) return null;
+  try {
+    const res = await cache.match(edgeKey(slug));
+    const body = res && await res.json();
+    return Array.isArray(body?.araclar) && Number.isFinite(body.at) ? body : null;
+  } catch (e) {
+    console.error('edge cache read', slug, e);
+    return null;
   }
 }
 
-async function fetchLine(slug, ctx, { cache = globalThis.caches?.default, fetchImpl = fetch }) {
-  const url = `${UPSTREAM}/api/hatlar/${slug}/araclar`;
-  const key = new Request(url);
-  const hit = cache && await cache.match(key);
-  if (hit) return hit.json();
-  const data = await fetchUpstream(url, fetchImpl);
+async function fetchLine(slug, ctx, deps) {
+  const { cache = globalThis.caches?.default, fetchImpl = fetch } = deps;
+  const data = await fetchUpstream(`${UPSTREAM}/api/hatlar/${slug}/araclar`, fetchImpl);
   if (!Array.isArray(data?.araclar)) return null;
   // Keep only what the app reads.
   const body = { araclar: data.araclar.filter(a => a && Number.isFinite(num(a.lat)) && Number.isFinite(num(a.lng))).map(a => ({
     id: String(a.id ?? ''), yon: String(a.yon ?? ''), lat: num(a.lat), lng: num(a.lng),
     aci: Number.isFinite(num(a.aci)) ? num(a.aci) : 0, engelli: !!a.engelli, isaretli: !!a.isaretli,
-  })), at: Date.now() };
+  })), at: deps.now ?? Date.now() };
   if (cache) {
-    const stored = new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${CACHE_SECONDS}` } });
-    const put = cache.put(key, stored);
+    // Kept for STALE_MS: other instances here serve it (refreshing it once it
+    // is CACHE_SECONDS old) instead of starting from nothing.
+    const stored = new Response(JSON.stringify(body), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${STALE_MS / 1000}` } });
+    const put = Promise.resolve().then(() => cache.put(edgeKey(slug), stored)).catch(e => console.error('edge cache write', slug, e));
     if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
   }
   return body;

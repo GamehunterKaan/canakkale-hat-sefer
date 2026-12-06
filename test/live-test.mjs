@@ -121,19 +121,19 @@ await test('each instance reuses a line\'s answer for 10 s, even without the edg
   assert.equal(u.vehicleCalls(), 1, 'later requests reuse the answer');
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 3, 'a failure (tried twice) is remembered briefly');
+  assert.equal(u.vehicleCalls(), 4, 'a failure (tried three times) is remembered briefly');
   u.deps.now += 2001;
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 5, '…and asked again after 2 s');
+  assert.equal(u.vehicleCalls(), 7, '…and asked again after 2 s');
   await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 5, 'a good answer is still fresh');
+  assert.equal(u.vehicleCalls(), 7, 'a good answer is still fresh');
   u.deps.now += 8000;
   await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 6, 'then asked again');
+  assert.equal(u.vehicleCalls(), 8, 'then asked again');
 });
 
 await test('a recent answer is served at once while a fresh one is fetched in the background', async () => {
-  const u = upstream({ c9: [sample, 502, 502, { araclar: [{ id: 'new', yon: '1', lat: 40.2, lng: 26.5 }] }] }, { edgeCache: false });
+  const u = upstream({ c9: [sample, 502, 502, 502, { araclar: [{ id: 'new', yon: '1', lat: 40.2, lng: 26.5 }] }] }, { edgeCache: false });
   const real = u.deps.fetchImpl;
   let gate = null;                       // while set, upstream waits for it
   u.deps.fetchImpl = async url => { if (gate) await gate.promise; return real(url); };
@@ -173,14 +173,40 @@ await test('a request never waits on another request\'s fetch', async () => {
   assert.equal((await res.json()).hatlar.c1.araclar.length, 2, 'answered from its own fetch');
 });
 
-await test('a dropped connection or server error is tried once more; a 4xx is not', async () => {
-  const u = upstream({ c1: [new Error('reset'), sample], c3: [502, sample], c5: [404, sample], c7: [new Error('a'), new Error('b'), sample] }, { edgeCache: false });
+await test('a dropped connection or server error is tried again, up to three times; a 4xx is not', async () => {
+  const u = upstream({ c1: [new Error('reset'), sample], c3: [502, 502, sample], c5: [404, sample], c7: [new Error('a'), new Error('b'), new Error('c'), sample] }, { edgeCache: false });
   const { hatlar } = await (await handle(req('/api/araclar?hatlar=c1,c3,c5,c7'), env, {}, u.deps)).json();
   assert.equal(hatlar.c1.araclar.length, 2, 'retried after a dropped connection');
   assert.equal(hatlar.c3.araclar.length, 2, 'retried after a 5xx');
   assert.equal(hatlar.c5, null, 'a 404 is final');
-  assert.equal(hatlar.c7, null, 'gives up after two tries');
-  assert.equal(u.vehicleCalls(), 7);
+  assert.equal(hatlar.c7, null, 'gives up after three tries');
+  assert.equal(u.vehicleCalls(), 9);
+});
+
+await test('a request that hangs gets company after 1.5 s; the first answer wins', async () => {
+  const u = upstream({ c1: sample }, { edgeCache: false });
+  const real = u.deps.fetchImpl;
+  let n = 0;
+  const aborted = [];
+  u.deps.fetchImpl = (url, opts) => url.includes('/hatlar/') && n++ === 0
+    ? new Promise((_, reject) => opts.signal.addEventListener('abort', () => { aborted.push(url); reject(new Error('aborted')); }))
+    : real(url);
+  const t0 = Date.now();
+  const res = await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
+  assert.equal(res.status, 200);
+  assert.ok(Date.now() - t0 < 3000, 'answered by the second request, not after a long timeout');
+  assert.equal(aborted.length, 1, 'the hung request is cancelled');
+});
+
+await test('a line whose requests all hang answers null within 6 s', async () => {
+  const u = upstream({ c1: sample }, { edgeCache: false });
+  u.deps.fetchImpl = (url, opts) => url.includes('/hatlar/') ? new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('aborted')))) : null;
+  u.deps.state.lines = { until: Infinity, set: new Set(['c1']) };
+  const t0 = Date.now();
+  const { hatlar } = await (await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps)).json();
+  assert.equal(hatlar.c1, null);
+  const took = Date.now() - t0;
+  assert.ok(took >= 5900 && took < 6600, took + ' ms');
 });
 
 await test('answers are shared through the edge cache across instances', async () => {
@@ -189,6 +215,16 @@ await test('answers are shared through the edge cache across instances', async (
   u.deps.state = { memo: new Map(), lines: null };   // another instance, same location
   await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
   assert.equal(u.vehicleCalls(), 1);
+  // Up to a minute later, another instance answers from it at once and
+  // refreshes it in the background.
+  u.deps.now += 30000;
+  u.deps.state = { memo: new Map(), lines: null };
+  const pending = [];
+  const body = await (await handle(req('/api/hatlar/c1/araclar'), env, { waitUntil: p => pending.push(p) }, u.deps)).json();
+  assert.equal(body.at, 1e9, 'the cached answer, with when it was read');
+  assert.ok(pending.length >= 1, 'and a refresh was started');
+  await Promise.all(pending);
+  assert.equal(u.vehicleCalls(), 2, 'refreshed in the background');
 });
 
 await test('only the vehicle endpoint is relayed, for well-formed lines', async () => {
@@ -219,16 +255,24 @@ await test('a batch answers every line, null for the ones upstream failed', asyn
 
 await test('nothing the worker throws escapes without CORS headers', async () => {
   const u = upstream({ c1: sample, c9: sample });
-  u.deps.cache = { match: async req => { if (req.url.includes('/c9/')) throw new Error('cache broke'); }, put: async () => {} };
+  // A cache that misbehaves is only a miss.
+  u.deps.cache = { match: async () => { throw new Error('cache broke'); }, put: async () => { throw new Error('cache broke'); } };
+  assert.equal((await safeHandle(req('/api/hatlar/c1/araclar'), env, {}, u.deps)).status, 200);
+  // Something unforeseen while reading a line: that line is null, with why.
+  const real = u.deps.fetchImpl;
+  u.deps.fetchImpl = async url => url.includes('/c9/')
+    ? { ok: true, json: async () => ({ araclar: Object.assign([], { filter() { throw new Error('weird data'); } }) }) }
+    : real(url);
   const res = await safeHandle(req('/api/araclar?hatlar=c1,c9'), env, {}, u.deps);
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.hatlar.c1.araclar.length, 2, 'the other lines still answer');
   assert.equal(body.hatlar.c9, null);
-  assert.equal(body.errors.c9, 'cache broke', 'the reason is reported');
+  assert.equal(body.errors.c9, 'weird data', 'the reason is reported');
+  u.deps.now += 2001;
   const one = await safeHandle(req('/api/hatlar/c9/araclar'), env, {}, u.deps);
   assert.equal(one.status, 502);
-  assert.equal((await one.json()).detail, 'cache broke');
+  assert.equal((await one.json()).detail, 'weird data');
   const boom = await safeHandle(req('/api/hatlar/c1/araclar'), env, {}, { ...u.deps, state: null });
   assert.equal(boom.status, 500);
   assert.equal(boom.headers.get('Access-Control-Allow-Origin'), env.ALLOWED_ORIGINS);

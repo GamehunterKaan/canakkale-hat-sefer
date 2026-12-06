@@ -1818,6 +1818,9 @@ async function initPlanner() {
     maxBounds: L.latLngBounds(MAP_BOUNDS), maxBoundsViscosity: 1.0,
     minZoom: MAP_MIN_ZOOM, maxZoom: MAP_MAX_ZOOM,
   }).setView([40.152,26.41],13);
+  // Leaflet only re-measures on window resize; the panel above the map grows and
+  // shrinks on its own (focus mode, results), so watch the map box itself.
+  if (window.ResizeObserver) new ResizeObserver(() => window._map.invalidateSize()).observe(document.getElementById('map'));
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
     attribution:'© OpenStreetMap · Yerler: © Overture Maps', minZoom: MAP_MIN_ZOOM,
     maxZoom: MAP_MAX_ZOOM, maxNativeZoom: MAP_NATIVE_MAX_ZOOM,
@@ -1921,14 +1924,18 @@ async function initPlanner() {
   document.getElementById('loadBar').style.width='100%';
   document.getElementById('loadStatus').textContent = t('stopsLoaded',{n:allStops.size});
   ['btnOrigin','btnDest','btnPlanTime'].forEach(id=>document.getElementById(id).disabled=false);
-  setMode('origin');
+  // The planner can be opened straight into the live tracker or a stop view
+  // (timetable / stops tab); this setup finishes after those have drawn, so it
+  // must not reset them to the "pick a start point" step.
+  if (mode !== 'stops') setMode(mode);
   renderBookmarksBar();
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(pos => {
       // Auto-fill only an EMPTY origin. The callback resolves async, after
       // applyDeepLink below — without this guard it would stomp a restored
-      // shared-trip origin and re-plan over the pinned trip.
-      if (!originClick) applyPoint(pos.coords.latitude, pos.coords.longitude, 'origin');
+      // shared-trip origin and re-plan over the pinned trip. Filling it moves
+      // on to the destination step, so not while a tracker or stop view is open.
+      if (!originClick && !trackedPaths.length && mode !== 'stops') applyPoint(pos.coords.latitude, pos.coords.longitude, 'origin');
     }, () => {}, { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 });
   }
   applyDeepLink();
@@ -2043,6 +2050,8 @@ function showPlannerGuide(step) {
   const results = document.getElementById('results');
   const ripple  = document.getElementById('map-ripple');
   if (!results) return;
+  // The live tracker owns the results area until it is closed.
+  if (step && results.querySelector('.track-wrap')) return;
 
   if (step === 'origin') {
     results.innerHTML =
@@ -2342,10 +2351,9 @@ async function findRoutes(){
     // (same-day-only is a design limit, not "no route exists").
     const noTripMsg = !arriveActive() ? null
       : (arriveByMins <= _schedNow() ? t('arriveTimePast') : t('noTripInTime'));
-    setHint(noTripMsg || t('noConnection'), true);
-    document.getElementById('results').innerHTML =
-      '<p class="p-empty">'
-      + (noTripMsg || t('noConnectionLong')) + '</p>';
+    // One message: the warning line says it; the results area only keeps the taxi card.
+    setHint(noTripMsg || t('noConnectionLong'), true);
+    document.getElementById('results').innerHTML = '';
     hidePanelHandle();
     _appendTaxiCard(); return;
   }
@@ -2746,6 +2754,7 @@ async function trackRoute(code, dir) {
   trackedPathIdx = want >= 0 ? want : 0;
   if (trackTimer) clearInterval(trackTimer);
   if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+  _findGen++;   // a plan still being worked out must not paint over the tracker
   selectedMatch = null; tripMatch = null;
 
   showTrackPanel();

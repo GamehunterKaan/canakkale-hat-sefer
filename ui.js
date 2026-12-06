@@ -2145,6 +2145,13 @@ function setMode(m){
   const isStop=m==='stops';
   document.getElementById('results').style.display=isStop?'none':'';
   document.getElementById('stopPanel').style.display=isStop?'':'none';
+  // Viewing a stop (like tracking a bus) hides the trip fields and toolbar;
+  // the stop panel has its own back button.
+  const top = document.querySelector('.p-top');
+  if (top && top.classList.contains('focus') !== (isStop || !!document.querySelector('#results .track-wrap'))) {
+    top.classList.toggle('focus');
+    if (window._map) setTimeout(() => window._map.invalidateSize(), 50);
+  }
   // X (reset) enabled whenever there's something to clear or exit: a plan in progress, the stops browser or the live tracker
   const rb = document.getElementById('btnReset');
   const hasPlan = !!(originStop || destStop);
@@ -2152,6 +2159,8 @@ function setMode(m){
   renderRecentDests();
   // GPS FAB: only show when picking origin
   document.getElementById('gps-fab')?.classList.toggle('visible', m==='origin');
+  // Phones: the toolbar's location chip, while the start point is still open.
+  document.getElementById('btnGpsChip')?.classList.toggle('on', m==='origin' && !originClick);
   if(m==='origin'){
     setHint('');
     if(!currentMatches.length && !tripMatch) showPlannerGuide('origin');
@@ -2767,6 +2776,8 @@ function showTrackPanel() {
   const cont = document.getElementById('results');
   cont.style.display = '';
   document.getElementById('stopPanel').style.display = 'none';
+  // The trip fields and toolbar are not used while tracking: give the map their room.
+  document.querySelector('.p-top')?.classList.add('focus');
   let html = '<div class="track-wrap">';
   html += '<button class="track-back" onclick="closeTrackPanel()">'+ic('chevron-left')+t('trackBack')+'</button>';
   html += '<div class="track-title">';
@@ -2844,6 +2855,8 @@ function renderTrackBuses(buses, pe, hex) {
 
 function closeTrackPanel(restore = true) {
   const was = trackedPaths.length > 0;
+  document.querySelector('.p-top')?.classList.remove('focus');
+  if (window._map) setTimeout(() => window._map.invalidateSize(), 50);
   if (trackTimer) { clearInterval(trackTimer); trackTimer = null; }
   _trackGen++;
   trackedPaths = [];
@@ -3780,7 +3793,9 @@ function showNearbyStops(lat,lng){
   stopRefreshTimer=setInterval(()=>{if(openStopId)openStop(openStopId,true);},15000);
 }
 function renderNearbyList(stops){
-  const panel=document.getElementById('stopPanel');panel.innerHTML='<div class="result-header">'+t('nearbyStopsTitle')+'</div>';
+  const panel=document.getElementById('stopPanel');
+  panel.innerHTML='<button class="track-back" onclick="resetPlanner()">'+ic('chevron-left')+t('trackBack')+'</button>'
+    +'<div class="result-header">'+t('nearbyStopsTitle')+'</div>';
   for(const s of stops){
     const routes=stopToRoutes.get(s.stopId)||[];
     const rn=[...new Set(routes.map(r=>r.routeCode))].join(', ')||'—';

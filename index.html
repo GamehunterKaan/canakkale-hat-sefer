@@ -454,6 +454,8 @@
       display: flex; flex-direction: column; overflow: hidden; max-height: 50dvh; position: relative; z-index: 2;
     }
     #loadBar, #loadStatus { display: none; }
+    /* Tracking a bus or viewing a stop: the trip fields and toolbar step aside. */
+    .p-top.focus .p-controls, .p-top.focus #hint { display: none; }
     .p-controls { padding: 12px 12px 0; flex-shrink: 0; }
     /* Origin / destination fields */
     .od-box { position: relative; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--surface-2); }
@@ -461,21 +463,24 @@
     .od-row + .od-row { border-top: 1px solid var(--line); }
     .od-main {
       flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-align: left;
-      padding: 9px 12px; background: none; border: none; border-radius: var(--r-lg); color: var(--text);
+      min-height: 44px; padding: 6px 12px; background: none; border: none; border-radius: var(--r-lg); color: var(--text);
     }
     .od-main:disabled { opacity: .5; }
     .od-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; border: 3px solid var(--accent); background: var(--surface-2); position: relative; z-index: 1; }
     .od-row.dest .od-dot { border-radius: 3px; border-color: var(--go); }
     .od-box::before { /* the dotted line linking the two dots */
-      content: ''; position: absolute; left: 17px; top: 30px; bottom: 30px; border-left: 2px dotted var(--line-2);
+      content: ''; position: absolute; left: 17px; top: 24px; bottom: 24px; border-left: 2px dotted var(--line-2);
     }
-    .od-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-    .od-label { font-size: var(--fs-xs); font-weight: 600; color: var(--text-3); }
-    .od-name { font-size: var(--fs); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .od-text { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
+    .od-label { font-size: var(--fs); font-weight: 650; color: var(--text-2); flex-shrink: 0; }
+    .od-text:has(.od-name:not(:empty)) .od-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .od-name { flex: 1; min-width: 0; font-size: var(--fs); font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .od-name:empty { display: none; }
-    .od-ph { font-size: var(--fs); font-weight: 450; color: var(--text-3); }
+    .od-ph { min-width: 0; font-size: var(--fs); font-weight: 450; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .od-name:not(:empty) + .od-ph { display: none; }
-    .od-dist { font-size: var(--fs-xs); color: var(--text-3); font-variant-numeric: tabular-nums; }
+    .od-dist { flex-shrink: 0; margin-left: auto; font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    /* Keep the distances clear of the swap button that sits between the rows. */
+    .od-box:has(#swap-row[style*="block"]) .od-main, .od-box:has(#swap-row[style=""]) .od-main { padding-right: 46px; }
     .od-dist:empty, .od-name:empty ~ .od-dist { display: none; }
     .od-main.active:has(.od-name:empty) { background: var(--accent-soft); }
     .od-main.active .od-label { color: var(--accent-text); }
@@ -497,7 +502,10 @@
     .swap-btn .ic { width: 16px; height: 16px; }
     .swap-btn .lbl { display: none; }
     /* Toolbar under the fields: departure time + clear */
-    .btn-row { display: flex; gap: 8px; padding-top: 8px; }
+    .btn-row { display: flex; align-items: center; gap: 8px; padding-top: 8px; }
+    .btn-row .chip-row { flex: 1; min-width: 0; padding: 0; }
+    .btn.gps-chip { display: none; color: var(--accent-text); border-color: var(--accent-line); background: var(--accent-soft); }
+    .gps-chip .ic { color: var(--accent-text); }
     .btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 6px;
       height: 34px; padding: 0 12px; border-radius: 999px; white-space: nowrap;
@@ -511,7 +519,7 @@
     .btn:disabled { opacity: .45; }
     #btnPlanTime .chev { width: 13px; height: 13px; margin-left: -2px; transition: transform .2s var(--ease); }
     #btnPlanTime.active .chev { transform: rotate(180deg); }
-    #btnReset { margin-left: auto; color: var(--text-2); }
+    #btnReset { margin-left: auto; flex-shrink: 0; color: var(--text-2); }
     #btnReset:hover:not(:disabled) { color: var(--danger-text); border-color: var(--danger); background: var(--danger-soft); }
     #btnReset:hover:not(:disabled) .ic { color: var(--danger-text); }
     #btnReset:disabled { opacity: 0; pointer-events: none; }
@@ -931,8 +939,11 @@
     .guide-gps { width: 100%; max-width: 300px; padding: 12px; font-size: var(--fs-md); margin-top: 6px; }
     .guide-or { font-size: var(--fs-sm); color: var(--text-3); }
     @media (max-width: 639px) {
-      #planner-guide { gap: 6px; padding: 12px 8px 10px; }
-      .guide-art { display: none; }
+      #planner-guide { display: none; }
+      .btn.gps-chip.on { display: inline-flex; }
+      .p-controls { padding-top: 10px; }
+      #btnReset { width: 34px; padding: 0; }
+      #btnReset span { display: none; }
     }
 
     /* ── Settings ─────────────────────────────────────────────────────────── */
@@ -1100,7 +1111,9 @@
         </div>
         <div class="btn-row">
           <button class="btn" id="btnPlanTime" onclick="togglePlanTime()" disabled></button>
-          <button class="btn" id="btnReset" onclick="resetPlanner()" disabled><svg class="ic"><use href="#i-x"/></svg><span data-i18n="clearBtn">Temizle</span></button>
+          <button class="btn gps-chip" id="btnGpsChip" onclick="useGPS()"><svg class="ic"><use href="#i-locate"/></svg><span data-i18n="guideGps">Konumumu kullan</span></button>
+          <div id="recent-dests" class="chip-row" style="display:none"></div>
+          <button class="btn" id="btnReset" onclick="resetPlanner()" disabled data-i18n-title="clearBtn" title="Temizle"><svg class="ic"><use href="#i-x"/></svg><span data-i18n="clearBtn">Temizle</span></button>
         </div>
         <div class="plan-time-row" id="plan-time-row" style="display:none">
           <div class="seg">
@@ -1118,7 +1131,6 @@
           <input type="time" id="custom-time-input" onchange="applyCustomTime()">
         </div>
       </div>
-      <div id="recent-dests" class="chip-row" style="display:none"></div>
       <div id="hint" style="display:none"></div>
       <div id="results" class="p-results"></div>
       <div id="stopPanel" class="p-results" style="display:none"></div>

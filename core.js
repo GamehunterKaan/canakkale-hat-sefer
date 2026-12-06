@@ -151,7 +151,6 @@ export const STR = {
     waitingMap: 'Harita bekleniyor…',
     // ── Planner results / hints ──
     calcRoutes: 'Rotalar hesaplanıyor…',
-    noConnection: 'Bağlantı bulunamadı.',
     noConnectionLong: 'Bu konum ve hedef için hat bulunamadı.',
     resultsDirect: 'Bağlantılı Hatlar',
     resultsTransfer: 'Aktarmalı Hatlar',
@@ -324,7 +323,6 @@ export const STR = {
     tripLinkRestored: 'Shared trip loaded.',
     waitingMap: 'Waiting for map…',
     calcRoutes: 'Finding routes…',
-    noConnection: 'No connection found.',
     noConnectionLong: 'No route found for this origin and destination.',
     resultsDirect: 'Connecting Lines',
     resultsTransfer: 'Lines with Transfer',

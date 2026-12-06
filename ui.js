@@ -76,8 +76,6 @@ function showScreen(name) {
   if (name === 'schedule') highlightNextTimes();
   if (name === 'stops') {
     renderStopsList();
-    const input = document.getElementById('stop-search-input');
-    if (input) setTimeout(() => input.focus(), 0);
   }
 }
 
@@ -1818,6 +1816,9 @@ async function initPlanner() {
     maxBounds: L.latLngBounds(MAP_BOUNDS), maxBoundsViscosity: 1.0,
     minZoom: MAP_MIN_ZOOM, maxZoom: MAP_MAX_ZOOM,
   }).setView([40.152,26.41],13);
+  // Leaflet only re-measures on window resize; the panel above the map grows and
+  // shrinks on its own (focus mode, results), so watch the map box itself.
+  if (window.ResizeObserver) new ResizeObserver(() => window._map.invalidateSize()).observe(document.getElementById('map'));
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
     attribution:'© OpenStreetMap · Yerler: © Overture Maps', minZoom: MAP_MIN_ZOOM,
     maxZoom: MAP_MAX_ZOOM, maxNativeZoom: MAP_NATIVE_MAX_ZOOM,
@@ -1921,14 +1922,18 @@ async function initPlanner() {
   document.getElementById('loadBar').style.width='100%';
   document.getElementById('loadStatus').textContent = t('stopsLoaded',{n:allStops.size});
   ['btnOrigin','btnDest','btnPlanTime'].forEach(id=>document.getElementById(id).disabled=false);
-  setMode('origin');
+  // The planner can be opened straight into the live tracker or a stop view
+  // (timetable / stops tab); this setup finishes after those have drawn, so it
+  // must not reset them to the "pick a start point" step.
+  if (mode !== 'stops') setMode(mode);
   renderBookmarksBar();
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(pos => {
       // Auto-fill only an EMPTY origin. The callback resolves async, after
       // applyDeepLink below — without this guard it would stomp a restored
-      // shared-trip origin and re-plan over the pinned trip.
-      if (!originClick) applyPoint(pos.coords.latitude, pos.coords.longitude, 'origin');
+      // shared-trip origin and re-plan over the pinned trip. Filling it moves
+      // on to the destination step, so not while a tracker or stop view is open.
+      if (!originClick && !trackedPaths.length && mode !== 'stops') applyPoint(pos.coords.latitude, pos.coords.longitude, 'origin');
     }, () => {}, { enableHighAccuracy: false, timeout: 10000, maximumAge: 120000 });
   }
   applyDeepLink();
@@ -2043,6 +2048,8 @@ function showPlannerGuide(step) {
   const results = document.getElementById('results');
   const ripple  = document.getElementById('map-ripple');
   if (!results) return;
+  // The live tracker owns the results area until it is closed.
+  if (step && results.querySelector('.track-wrap')) return;
 
   if (step === 'origin') {
     results.innerHTML =
@@ -2145,6 +2152,13 @@ function setMode(m){
   const isStop=m==='stops';
   document.getElementById('results').style.display=isStop?'none':'';
   document.getElementById('stopPanel').style.display=isStop?'':'none';
+  // Viewing a stop (like tracking a bus) hides the trip fields and toolbar;
+  // the stop panel has its own back button.
+  const top = document.querySelector('.p-top');
+  if (top && top.classList.contains('focus') !== (isStop || !!document.querySelector('#results .track-wrap'))) {
+    top.classList.toggle('focus');
+    if (window._map) setTimeout(() => window._map.invalidateSize(), 50);
+  }
   // X (reset) enabled whenever there's something to clear or exit: a plan in progress, the stops browser or the live tracker
   const rb = document.getElementById('btnReset');
   const hasPlan = !!(originStop || destStop);
@@ -2152,6 +2166,8 @@ function setMode(m){
   renderRecentDests();
   // GPS FAB: only show when picking origin
   document.getElementById('gps-fab')?.classList.toggle('visible', m==='origin');
+  // Phones: the toolbar's location chip, while the start point is still open.
+  document.getElementById('btnGpsChip')?.classList.toggle('on', m==='origin' && !originClick);
   if(m==='origin'){
     setHint('');
     if(!currentMatches.length && !tripMatch) showPlannerGuide('origin');
@@ -2333,10 +2349,9 @@ async function findRoutes(){
     // (same-day-only is a design limit, not "no route exists").
     const noTripMsg = !arriveActive() ? null
       : (arriveByMins <= _schedNow() ? t('arriveTimePast') : t('noTripInTime'));
-    setHint(noTripMsg || t('noConnection'), true);
-    document.getElementById('results').innerHTML =
-      '<p class="p-empty">'
-      + (noTripMsg || t('noConnectionLong')) + '</p>';
+    // One message: the warning line says it; the results area only keeps the taxi card.
+    setHint(noTripMsg || t('noConnectionLong'), true);
+    document.getElementById('results').innerHTML = '';
     hidePanelHandle();
     _appendTaxiCard(); return;
   }
@@ -2737,6 +2752,7 @@ async function trackRoute(code, dir) {
   trackedPathIdx = want >= 0 ? want : 0;
   if (trackTimer) clearInterval(trackTimer);
   if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+  _findGen++;   // a plan still being worked out must not paint over the tracker
   selectedMatch = null; tripMatch = null;
 
   showTrackPanel();
@@ -2767,6 +2783,8 @@ function showTrackPanel() {
   const cont = document.getElementById('results');
   cont.style.display = '';
   document.getElementById('stopPanel').style.display = 'none';
+  // The trip fields and toolbar are not used while tracking: give the map their room.
+  document.querySelector('.p-top')?.classList.add('focus');
   let html = '<div class="track-wrap">';
   html += '<button class="track-back" onclick="closeTrackPanel()">'+ic('chevron-left')+t('trackBack')+'</button>';
   html += '<div class="track-title">';
@@ -2844,6 +2862,8 @@ function renderTrackBuses(buses, pe, hex) {
 
 function closeTrackPanel(restore = true) {
   const was = trackedPaths.length > 0;
+  document.querySelector('.p-top')?.classList.remove('focus');
+  if (window._map) setTimeout(() => window._map.invalidateSize(), 50);
   if (trackTimer) { clearInterval(trackTimer); trackTimer = null; }
   _trackGen++;
   trackedPaths = [];
@@ -3780,7 +3800,9 @@ function showNearbyStops(lat,lng){
   stopRefreshTimer=setInterval(()=>{if(openStopId)openStop(openStopId,true);},15000);
 }
 function renderNearbyList(stops){
-  const panel=document.getElementById('stopPanel');panel.innerHTML='<div class="result-header">'+t('nearbyStopsTitle')+'</div>';
+  const panel=document.getElementById('stopPanel');
+  panel.innerHTML='<button class="track-back" onclick="resetPlanner()">'+ic('chevron-left')+t('trackBack')+'</button>'
+    +'<div class="result-header">'+t('nearbyStopsTitle')+'</div>';
   for(const s of stops){
     const routes=stopToRoutes.get(s.stopId)||[];
     const rn=[...new Set(routes.map(r=>r.routeCode))].join(', ')||'—';

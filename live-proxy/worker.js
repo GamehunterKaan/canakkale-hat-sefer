@@ -200,7 +200,8 @@ export async function handle(request, env = {}, ctx = {}, deps = {}) {
     const known = await knownLines(state, now, fetchImpl);
     if (known && !known.has(one[1])) return json({ error: 'unknown line' }, 404, cors);
     const data = await lineVehicles(one[1], ctx, deps);
-    return data ? json(data, 200, { ...cors, ...cacheControl })
+    // `now` lets the app tell how old `at` is without trusting its own clock.
+    return data ? json({ ...data, now: Date.now() }, 200, { ...cors, ...cacheControl })
       : json({ error: 'upstream unavailable', ...(state.errors?.has(one[1]) && { detail: state.errors.get(one[1]) }) }, 502, cors);
   }
   if (url.pathname === '/api/araclar' || url.pathname === '/api/araclar/') {
@@ -212,7 +213,7 @@ export async function handle(request, env = {}, ctx = {}, deps = {}) {
     const known = await knownLines(state, now, fetchImpl);
     const lists = await Promise.all(slugs.map(s => !known || known.has(s) ? lineVehicles(s, ctx, deps) : null));
     const errors = Object.fromEntries(slugs.filter((s, i) => lists[i] === null && state.errors?.has(s)).map(s => [s, state.errors.get(s)]));
-    return json({ hatlar: Object.fromEntries(slugs.map((s, i) => [s, lists[i]])), ...(Object.keys(errors).length && { errors }) }, 200, { ...cors, ...cacheControl });
+    return json({ hatlar: Object.fromEntries(slugs.map((s, i) => [s, lists[i]])), now: Date.now(), ...(Object.keys(errors).length && { errors }) }, 200, { ...cors, ...cacheControl });
   }
   return json({ error: 'not found' }, 404, cors);
 }

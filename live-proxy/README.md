@@ -7,10 +7,17 @@ Cloudflare Worker relays that one endpoint, adds the headers, and caches each
 line for 10 seconds so everyone watching a line shares one upstream request.
 It relays nothing else.
 
+From Cloudflare the municipality's server is slow and erratic (1-5 s, now and
+then no answer). So the worker keeps each line's last answer and, while it is
+under a minute old, answers with it at once and refreshes it in the
+background; `at` says when the positions were read and `now` what time the
+worker answered, so the app can show their age without trusting the phone's
+clock (it fades positions over 40 s old).
+
 | Request | Answer |
 | --- | --- |
-| `GET /api/hatlar/c960/araclar` | the line's vehicles: `{ araclar: [{ id, yon, lat, lng, aci, engelli, isaretli }], at }` |
-| `GET /api/araclar?hatlar=c1,c960` | several lines at once (up to 20): `{ hatlar: { c1: {…}, c960: null } }`; `null` = that line's upstream failed |
+| `GET /api/hatlar/c960/araclar` | the line's vehicles: `{ araclar: [{ id, yon, lat, lng, aci, engelli, isaretli }], at, now }` |
+| `GET /api/araclar?hatlar=c1,c960` | several lines at once (up to 20): `{ hatlar: { c1: {…}, c960: null }, now, errors? }`; `null` = that line's upstream failed (`errors` says why, when something threw) |
 
 ## Deploy
 
@@ -23,16 +30,24 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-`wrangler deploy` prints the worker's URL. Put it in `LIVE_API_BASE` at the top
-of the live section of `core.js` (no trailing slash) and publish the site.
+The worker answers on `https://17hatsefer-live.kaangultekin.net` (the `routes`
+line in `wrangler.toml`; Cloudflare creates its DNS record and certificate on
+deploy, so the `kaangultekin.net` zone must be in the same Cloudflare account)
+and on its `*.workers.dev` address. `LIVE_API_BASE` at the top of the live
+section of `core.js` says which one the app uses (no trailing slash).
 
 - **Allowed origins** — `ALLOWED_ORIGINS` in `wrangler.toml`. Pages on other
   origins can't read the answers (`http://localhost:<port>` is always allowed,
   for development).
-- **Edge cache** — Cloudflare's cache only works on a domain in your account,
-  not on `*.workers.dev`. To share upstream requests between viewers, add the
-  `routes` line in `wrangler.toml` with a subdomain of a zone you have on
-  Cloudflare, and use that URL in the app.
+- **Own domain** — Cloudflare's edge cache works there, not on
+  `*.workers.dev`, so everyone behind one Cloudflare location shares a line's
+  answer; and ad blockers that block `*.workers.dev` leave it alone.
+- **Smart Placement** (`[placement]`) — Cloudflare may run the worker near the
+  municipality's server instead of near each visitor, when it measures that to
+  be faster. It needs some traffic before it decides.
+- **Logs** (`[observability]`) — errors, requests and timings under Workers &
+  Pages → this worker → Logs in the dashboard, or live with
+  `npx wrangler tail`.
 
 The app polls once per 15 s per line on screen, and one batched request per
 trip plan. If the worker is unreachable, the app falls back to the timetable
@@ -52,10 +67,13 @@ server (and, partly, your quota):
 - **Known lines only** — the worker reads the line list from the municipality
   once an hour and refuses other names, so a script cannot invent lines to
   get past the caches.
-- **Memory cache** — each worker instance reuses a line's answer for 10 s and
-  shares requests in flight. Weaker than the edge cache (instances are many
-  and short-lived; the edge cache is shared by the whole location), but it
-  works on `*.workers.dev` too.
+- **Memory cache** — each worker instance reuses a line's answer for 10 s
+  (and serves it up to a minute while refreshing). Weaker than the edge cache
+  (instances are many and short-lived; the edge cache is shared by the whole
+  location), but it works on `*.workers.dev` too. It holds finished answers
+  only: a request must never wait on a fetch another request started, or a
+  cancelled request would leave the others hung (Cloudflare answers those
+  with a bare 500).
 
 What none of this can do: stop someone from using up the free plan's daily
 requests, because a refused request is still a request. That only turns live

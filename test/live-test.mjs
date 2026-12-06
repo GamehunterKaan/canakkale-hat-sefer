@@ -381,4 +381,29 @@ await test('a late last bus is offered only when live shows it still coming', as
   assert.equal((await plan(21 * 60 + 10)).list.length, 0, 'live off: the timetable decides');
 });
 
+await test('each position knows how old it is, by the worker\'s clock', async () => {
+  core.setLiveApiBase('https://live.example');
+  // The worker read c9 30 s before it answered; this device's clock is an hour off.
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ now: 5_000_000, hatlar: { c9: { at: 4_970_000, araclar: [{ id: 'a', yon: '0', lat: 40, lng: 26 }] } } }) });
+  const device = 1_000_000_000;
+  const list = (await core.fetchLiveLines(['c9'], { fetchImpl, now: device })).get('c9');
+  assert.equal(list[0].seenAt, device - 30000);
+  assert.equal(core.liveAgeSec(list, device + 15000), 45);
+  assert.equal(core.liveAgeSec([], device), null, 'no buses: no age');
+  const path = { slug: 'c9', direction: '0', busStopList: [{ stopId: 1, lat: 40, lng: 26 }, { stopId: 2, lat: 40.01, lng: 26 }], pointList: [{ lat: 40, lng: 26 }, { lat: 40.01, lng: 26 }] };
+  assert.equal(core.liveBusesOnPath(path, list)[0].seenAt, device - 30000, 'carried onto the bus');
+  // An older worker without `now`: taken as just read.
+  const old = async () => ({ ok: true, json: async () => ({ hatlar: { c1: { at: 1, araclar: [{ id: 'b', yon: '0', lat: 40, lng: 26 }] } } }) });
+  assert.equal((await core.fetchLiveLines(['c1'], { fetchImpl: old, now: device })).get('c1')[0].seenAt, device);
+  core.setLiveApiBase('');
+});
+
+await test('the worker says what time it is, so the app can age its answers', async () => {
+  const u = upstream({ c1: sample });
+  const batch = await (await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps)).json();
+  assert.ok(Number.isFinite(batch.now) && Number.isFinite(batch.hatlar.c1.at));
+  const one = await (await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps)).json();
+  assert.ok(Number.isFinite(one.now));
+});
+
 console.log('Live positions (worker + app): ' + passed + ' checks passed (offline).');

@@ -1,4 +1,4 @@
-// Çanakkale Hat & Sefer — headless core.
+// 17HatSefer — headless core.
 //
 // Zero DOM, zero Leaflet, zero localStorage, zero navigator. Runs unmodified in a
 // browser AND in Node, so the app's logic can be used with no webpage at all:
@@ -131,7 +131,7 @@ export const SETTINGS_DEFAULTS = { walkRadius: 900, walkSpeedMpm: 72, theme: 'da
 export const STR = {
   tr: {
     // ── App / onboarding ──
-    appName: 'Çanakkale Hat & Sefer',
+    appName: '17HatSefer',
     obSub: 'Çanakkale otobüslerini canlı takip edin, rotanızı planlayın ve otobüsün durağınıza ne zaman geleceğini öğrenin.',
     obSched: 'Sefer saatleri',
     obPlan: 'Rota planla',
@@ -145,7 +145,7 @@ export const STR = {
     noTripInTime: 'Bu saate yetiştiren sefer bulunamadı.',
     arriveTimePast: 'Bu saat bugün için geçti — varış planı aynı gün içinde çalışır. Yarın için Kalkış modunu kullanın.',
     shareTripBtn: 'Paylaş', shareTripTitle: 'Yolculuğu paylaş',
-    tripShareText: '{route} · {from} → {to} — Çanakkale Hat & Sefer',
+    tripShareText: '{route} · {from} → {to} — 17HatSefer',
     tripLinkGone: 'Paylaşılan yolculuk artık oluşturulamıyor (sefer verisi değişmiş olabilir). Rota yeniden planlanıyor…',
     tripLinkRestored: 'Paylaşılan yolculuk yüklendi.',
     waitingMap: 'Harita bekleniyor…',
@@ -253,7 +253,7 @@ export const STR = {
     tomorrowParen: ' (yarın)',
     stopDataLoadingShort: 'Durak verisi yükleniyor…', noMatchStop: 'Eşleşen durak yok.', resultsTitle: 'Sonuçlar',
     favHint: 'Bir durağın yanındaki yıldıza basarak favorilere ekleyin.',
-    shareText: '{name} — Çanakkale Hat & Sefer', linkCopied: 'Bağlantı kopyalandı.', copyLinkPrompt: 'Bağlantıyı kopyalayın:',
+    shareText: '{name} — 17HatSefer', linkCopied: 'Bağlantı kopyalandı.', copyLinkPrompt: 'Bağlantıyı kopyalayın:',
     stopNotFound: 'Durak bulunamadı.', noRoutesThisStop: 'Bu duraktan geçen hat bulunamadı.',
     shareStopTitle: 'Durağı paylaş', showOnMapCta: 'Haritada göster', routesHere: 'Buradan geçen hatlar',
     guideGps: 'Konumumu kullan', guideOr: 'veya haritaya dokunun',
@@ -306,7 +306,7 @@ export const STR = {
     
   },
   en: {
-    appName: 'Çanakkale Hat & Sefer',
+    appName: '17HatSefer',
     obSub: 'Track Çanakkale buses live, plan your route, and find out when the bus reaches your stop.',
     obSched: 'Timetables',
     obPlan: 'Plan a trip',
@@ -319,7 +319,7 @@ export const STR = {
     noTripInTime: 'No trip gets you there by that time.',
     arriveTimePast: 'That time has already passed today — arrive-by plans within the same day. Use Depart mode for tomorrow.',
     shareTripBtn: 'Share', shareTripTitle: 'Share trip',
-    tripShareText: '{route} · {from} → {to} — Çanakkale Hat & Sefer',
+    tripShareText: '{route} · {from} → {to} — 17HatSefer',
     tripLinkGone: 'The shared trip can no longer be built (schedule data may have changed). Replanning the route…',
     tripLinkRestored: 'Shared trip loaded.',
     waitingMap: 'Waiting for map…',
@@ -426,7 +426,7 @@ export const STR = {
     tomorrowParen: ' (tomorrow)',
     stopDataLoadingShort: 'Loading stop data…', noMatchStop: 'No matching stops.', resultsTitle: 'Results',
     favHint: 'Tap the star next to a stop to add it to favorites.',
-    shareText: '{name} — Çanakkale Hat & Sefer', linkCopied: 'Link copied.', copyLinkPrompt: 'Copy the link:',
+    shareText: '{name} — 17HatSefer', linkCopied: 'Link copied.', copyLinkPrompt: 'Copy the link:',
     stopNotFound: 'Stop not found.', noRoutesThisStop: 'No lines serve this stop.',
     shareStopTitle: 'Share stop', showOnMapCta: 'Show on map', routesHere: 'Lines serving this stop',
     guideGps: 'Use my location', guideOr: 'or tap the map',

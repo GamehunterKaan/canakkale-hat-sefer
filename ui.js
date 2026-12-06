@@ -1,4 +1,4 @@
-// Çanakkale Hat & Sefer — browser/UI layer.
+// 17HatSefer — browser/UI layer.
 //
 // Everything DOM-, Leaflet-, localStorage- and navigator-bound lives here. The
 // headless logic (planning, schedules, guided steps, taxi, i18n) lives in
@@ -2241,7 +2241,7 @@ function applyPoint(lat,lng,which){
   if(which==='origin'){
     originClick={lat,lng};originStop={...stop,meters};
     if(originMarker)window._map.removeLayer(originMarker);if(originPin)window._map.removeLayer(originPin);
-    originMarker=L.marker([lat,lng],{icon:mkPinIcon('#2f7de1'),zIndexOffset:1100}).bindTooltip(t('tipYou')).addTo(window._map);
+    originMarker=L.marker([lat,lng],{icon:mkPinIcon('#2563eb'),zIndexOffset:1100}).bindTooltip(t('tipYou')).addTo(window._map);
     document.getElementById('originName').textContent=stop.stopName;
     document.getElementById('originDist').textContent=fmtDist(meters)+' '+t('nearest');
     document.getElementById('btnReset').disabled=false;
@@ -2249,7 +2249,7 @@ function applyPoint(lat,lng,which){
   }else{
     destClick={lat,lng};destStop={...stop,meters};
     if(destMarker)window._map.removeLayer(destMarker);if(destPin)window._map.removeLayer(destPin);
-    destMarker=L.marker([lat,lng],{icon:mkPinIcon('#1fa463'),zIndexOffset:1100}).bindTooltip(t('tipDest')).addTo(window._map);
+    destMarker=L.marker([lat,lng],{icon:mkPinIcon('#16a34a'),zIndexOffset:1100}).bindTooltip(t('tipDest')).addTo(window._map);
     document.getElementById('destName').textContent=stop.stopName;
     document.getElementById('destDist').textContent=fmtDist(meters)+' '+t('nearest');
     pushRecentDest(stop);
@@ -2269,8 +2269,8 @@ function swapOD() {
   if (originMarker) { window._map.removeLayer(originMarker); originMarker = null; }
   if (destMarker)   { window._map.removeLayer(destMarker);   destMarker   = null; }
   // Re-create with swapped roles
-  originMarker = L.marker([originClick.lat, originClick.lng], { icon: mkPinIcon('#2f7de1'), zIndexOffset: 1100 }).bindTooltip(t('tipYou')).addTo(window._map);
-  destMarker   = L.marker([destClick.lat,   destClick.lng],   { icon: mkPinIcon('#1fa463'), zIndexOffset: 1100 }).bindTooltip(t('tipDest')).addTo(window._map);
+  originMarker = L.marker([originClick.lat, originClick.lng], { icon: mkPinIcon('#2563eb'), zIndexOffset: 1100 }).bindTooltip(t('tipYou')).addTo(window._map);
+  destMarker   = L.marker([destClick.lat,   destClick.lng],   { icon: mkPinIcon('#16a34a'), zIndexOffset: 1100 }).bindTooltip(t('tipDest')).addTo(window._map);
   // Update card labels
   document.getElementById('originName').textContent = originStop.stopName;
   document.getElementById('originDist').textContent = fmtDist(originStop.meters) + ' ' + t('nearest');
@@ -2523,7 +2523,7 @@ function selectPlannerMatch(m, fitMap = true){
     _drawWalk(
       { lat: originClick.lat, lng: originClick.lng },
       { lat: parseFloat(m.board.lat), lng: parseFloat(m.board.lng) },
-      '#2f7de1',
+      '#2563eb',
       'board'
     );
   }
@@ -2531,7 +2531,7 @@ function selectPlannerMatch(m, fitMap = true){
     _drawWalk(
       { lat: parseFloat(m.alight.lat), lng: parseFloat(m.alight.lng) },
       { lat: destClick.lat, lng: destClick.lng },
-      '#1fa463',
+      '#16a34a',
       'alight'
     );
   }
@@ -2546,7 +2546,7 @@ function selectPlannerMatch(m, fitMap = true){
 
   for(const s of tripStops){
     const isB=s.stopId===m.board.stopId, isA=s.stopId===m.alight.stopId;
-    drawnLayers.push(L.marker([parseFloat(s.lat),parseFloat(s.lng)],{icon:mkStopIcon(isB?'#2f7de1':isA?'#1fa463':'#'+ROUTE_COLOR,isB||isA?14:9),zIndexOffset:isB||isA?500:200})
+    drawnLayers.push(L.marker([parseFloat(s.lat),parseFloat(s.lng)],{icon:mkStopIcon(isB?'#2563eb':isA?'#16a34a':'#'+ROUTE_COLOR,isB||isA?14:9),zIndexOffset:isB||isA?500:200})
       .bindTooltip((isB?'<span class="tt-board">'+ic('bus')+'</span>':isA?'<span class="tt-alight">'+ic('flag')+'</span>':'')+s.stopName,{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
       .on('click', () => openStopOnMap(s.stopId))
       .addTo(window._map));
@@ -2572,18 +2572,18 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
   if (originClick && m.leg1.board) {
     drawWalk({ lat: originClick.lat, lng: originClick.lng },
              { lat: parseFloat(m.leg1.board.lat), lng: parseFloat(m.leg1.board.lng) },
-             '#2f7de1', 'leg1-board');
+             '#2563eb', 'leg1-board');
   }
   if (m.leg2.transferWalkM > 0) {
     drawWalk(
       { lat: parseFloat(m.leg1.alight.lat), lng: parseFloat(m.leg1.alight.lng) },
       { lat: parseFloat(m.leg2.board.lat),  lng: parseFloat(m.leg2.board.lng)  },
-      '#f08a3c', 'transfer'
+      '#f59e0b', 'transfer'
     );
   }
   if (destClick && m.leg2.alight) {
     drawWalk({ lat: parseFloat(m.leg2.alight.lat), lng: parseFloat(m.leg2.alight.lng) },
-             { lat: destClick.lat, lng: destClick.lng }, '#1fa463', 'leg2-alight');
+             { lat: destClick.lat, lng: destClick.lng }, '#16a34a', 'leg2-alight');
   }
 
   // Per-leg stop markers between board and alight (transfer point gets the 🔁)
@@ -2594,8 +2594,8 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
     const trip = (bIdx >= 0 && aIdx >= 0) ? stops.slice(bIdx, aIdx + 1) : stops;
     for (const s of trip) {
       const isB = s.stopId === board.stopId, isA = s.stopId === alight.stopId;
-      const color  = isB ? (boardIsTransfer ? '#f08a3c' : '#2f7de1')
-                  : isA ? (alight === m.leg2.alight ? '#1fa463' : '#f08a3c')
+      const color  = isB ? (boardIsTransfer ? '#f59e0b' : '#2563eb')
+                  : isA ? (alight === m.leg2.alight ? '#16a34a' : '#f59e0b')
                   : '#'+legColorHex;
       const xferTip = '<span class="tt-xfer">' + ic('transfer') + '</span>';
       const prefix = isB ? (boardIsTransfer ? xferTip : '<span class="tt-board">' + ic('bus') + '</span>')
@@ -3468,12 +3468,12 @@ function drawGuidedStep(step) {
   };
   if (step.type === 'WALK' || step.type === 'TRANSFER') {
     const a = step.from, b = step.to;
-    const col = step.type === 'TRANSFER' ? '#f08a3c' : '#2f7de1';
+    const col = step.type === 'TRANSFER' ? '#f59e0b' : '#2563eb';
     // Straight dashed line first (instant), then swap in the real Valhalla
     // walking route — same road-following geometry the normal trip view uses.
     const line = add(L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: col, weight: 5, opacity: .9, dashArray: '8,8' }));
     if (step.toStop) add(L.marker([b.lat, b.lng], { icon: mkStopIcon(col, 14) }).bindTooltip(ic('stop') + esc(step.toStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
-    else add(L.marker([b.lat, b.lng], { icon: mkPinIcon('#1fa463') }));
+    else add(L.marker([b.lat, b.lng], { icon: mkPinIcon('#16a34a') }));
     const applyRoute = coords => {
       if (!coords || coords.length < 2) return;
       if (guided.active && guided.steps[guided.idx] === step && guided.group && guided.group.hasLayer(line)) {
@@ -3488,11 +3488,11 @@ function drawGuidedStep(step) {
     }
   } else if (step.type === 'WAIT') {
     const p = C(step.boardStop);
-    add(L.marker(p, { icon: mkStopIcon('#2f7de1', 15) }).bindTooltip(ic('stop') + esc(step.boardStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
+    add(L.marker(p, { icon: mkStopIcon('#2563eb', 15) }).bindTooltip(ic('stop') + esc(step.boardStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
     fit([p]);
   } else if (step.type === 'RIDE') {
     const slice = routeSliceCoords(step.path.pointList || [], step.boardStop, step.alightStop);
-    if (slice.length > 1) add(L.polyline(slice, { color: '#f08a3c', weight: 6, opacity: .95 }));
+    if (slice.length > 1) add(L.polyline(slice, { color: '#f59e0b', weight: 6, opacity: .95 }));
     const bp = C(step.boardStop), ap = C(step.alightStop);
     // Intermediate stops along the ride (board → alight), like the planner shows.
     const bi = step.stops.findIndex(s => s.stopId === step.boardId);
@@ -3500,15 +3500,15 @@ function drawGuidedStep(step) {
     if (bi >= 0 && ai > bi) {
       for (let i = bi + 1; i < ai; i++) {
         const s = step.stops[i];
-        add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f08a3c', weight: 2, fillColor: '#ffffff', fillOpacity: 1 })
+        add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f59e0b', weight: 2, fillColor: '#ffffff', fillOpacity: 1 })
           .bindTooltip(esc(s.stopName), { direction: 'top' }));
       }
     }
-    add(L.marker(bp, { icon: mkStopIcon('#2f7de1', 13) }).bindTooltip(ic('bus') + esc(step.boardStop.stopName), { direction: 'top' }));
-    add(L.marker(ap, { icon: mkStopIcon('#1fa463', 15) }).bindTooltip(ic('flag') + esc(step.alightStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
+    add(L.marker(bp, { icon: mkStopIcon('#2563eb', 13) }).bindTooltip(ic('bus') + esc(step.boardStop.stopName), { direction: 'top' }));
+    add(L.marker(ap, { icon: mkStopIcon('#16a34a', 15) }).bindTooltip(ic('flag') + esc(step.alightStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
     fit(slice.length ? slice : [bp, ap]);
   } else if (step.type === 'ARRIVED') {
-    if (destClick) { add(L.marker([destClick.lat, destClick.lng], { icon: mkPinIcon('#1fa463') })); window._map.setView([destClick.lat, destClick.lng], 16); }
+    if (destClick) { add(L.marker([destClick.lat, destClick.lng], { icon: mkPinIcon('#16a34a') })); window._map.setView([destClick.lat, destClick.lng], 16); }
   }
 }
 
@@ -3787,7 +3787,7 @@ function openStop(stopId,silent){
   const s=allStops.get(stopId);
   if(s){
     clearSingleStopMarker();
-    _singleStopMarker=L.marker([s.lat,s.lng],{icon:mkStopIcon('#f08a3c',14),zIndexOffset:1500})
+    _singleStopMarker=L.marker([s.lat,s.lng],{icon:mkStopIcon('#f59e0b',14),zIndexOffset:1500})
       .bindTooltip(s.stopName,{permanent:true,direction:'top',offset:[0,-10]})
       .addTo(window._map);
   }

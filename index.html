@@ -6,14 +6,14 @@
   <meta name="theme-color" content="#1a1f26">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black">
-  <title>Çanakkale Hat & Sefer</title>
+  <title>17HatSefer</title>
   <link rel="preload" href="/fonts/archivo-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
   <link rel="icon" type="image/png" href="/icons/favicon-96x96.png" sizes="96x96" />
   <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg" />
   <link rel="shortcut icon" href="/icons/favicon.ico" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
-  <meta name="apple-mobile-web-app-title" content="Çanakkale Hat & Sefer" />
+  <meta name="apple-mobile-web-app-title" content="17HatSefer" />
   <link rel="manifest" href="/site.webmanifest" />
   <style>
     /* ══════════════════════════════════════════════════════════════════════
@@ -84,8 +84,8 @@
       --shadow:    0 6px 20px rgba(4,6,9,.5);
       --shadow-lg: 0 20px 50px rgba(4,6,9,.65);
       --overlay:   rgba(12,15,19,.8);
-      --map-bg:    #1a1f26;
-      --tile-filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(.86) saturate(.45);
+      --map-bg:    #161a24;
+      --tile-filter: invert(1) hue-rotate(180deg) brightness(1.05) contrast(0.88) saturate(1.4);
     }
     html[data-theme="light"] {
       color-scheme: light;
@@ -118,8 +118,8 @@
       --shadow:    0 4px 16px rgba(15,28,39,.12);
       --shadow-lg: 0 18px 44px rgba(15,28,39,.2);
       --overlay:   rgba(226,232,238,.82);
-      --map-bg:    #e8ecf0;
-      --tile-filter: saturate(.5) contrast(.96) brightness(1.02);
+      --map-bg:    #e5e7eb;
+      --tile-filter: none;
     }
 
     /* ── Base ─────────────────────────────────────────────────────────────── */
@@ -249,7 +249,6 @@
     .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .brand img { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; }
     #appHeader h1 { font-size: var(--fs-lg); font-weight: 750; font-stretch: var(--cond); line-height: 1; white-space: nowrap; }
-    #appHeader h1 span { display: block; font-size: var(--fs-sm); font-weight: 500; font-stretch: 100%; color: var(--text-3); margin-top: 2px; }
     .header-actions { display: flex; gap: 8px; align-items: center; }
     #bm-toggle-btn { height: 34px; padding: 0 12px; font-size: var(--fs-sm); }
     #bm-toggle-btn .ic { color: var(--warn); }
@@ -1021,7 +1020,7 @@
 <header id="appHeader">
   <div class="brand">
     <img src="icons/favicon-96x96.png" alt="">
-    <h1>Çanakkale<span>Hat &amp; Sefer</span></h1>
+    <h1>17HatSefer</h1>
   </div>
   <div class="header-actions">
     <button id="bm-toggle-btn" onclick="toggleBmDropdown()"><svg class="ic fill"><use href="#i-star"/></svg><span id="bm-toggle-label" data-i18n="savedPlaces">Yerlerim</span></button>
@@ -1039,8 +1038,8 @@
 <!-- Onboarding overlay — shown once on first visit -->
 <div id="onboarding" style="display:none">
   <div id="onboarding-card">
-    <div class="ob-icon"><img src="icons/web-app-manifest-192x192.png" alt="Çanakkale Hat & Sefer"></div>
-    <div class="ob-title">Çanakkale Hat &amp; Sefer</div>
+    <div class="ob-icon"><img src="icons/web-app-manifest-192x192.png" alt="17HatSefer"></div>
+    <div class="ob-title">17HatSefer</div>
     <div class="ob-sub" data-i18n="obSub">Çanakkale otobüslerini canlı takip edin, rotanızı planlayın ve otobüsün durağınıza ne zaman geleceğini öğrenin.</div>
     <div class="ob-langs seg">
       <button class="lang-btn" data-lang-opt="tr" onclick="setLang('tr')"><span class="flag flag-tr"></span>Türkçe</button>
@@ -1233,7 +1232,7 @@
         <a class="settings-link" href="mailto:kaan@kaangultekin.net?subject=Çanakkale%20Hat%20%26%20Sefer"><svg class="ic"><use href="#i-mail"/></svg><span><span data-i18n="setContact">İletişim</span> · kaan@kaangultekin.net</span></a>
       </div>
 
-      <div class="settings-footer">Çanakkale Hat &amp; Sefer · Kaan Gültekin</div>
+      <div class="settings-footer">17HatSefer · Kaan Gültekin</div>
     </div>
   </div>
 

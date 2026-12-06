@@ -1,4 +1,4 @@
-# Çanakkale Hat & Sefer
+# 17HatSefer
 
 A mobile-first progressive web app for Çanakkale's public bus network — trip planning, schedules, live bus positions and arrival estimates, all in a single HTML file with no app store required.
 

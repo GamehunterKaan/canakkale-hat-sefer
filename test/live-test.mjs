@@ -2,7 +2,7 @@
 // municipality's vehicle API (live-proxy/worker.js) and the app's use of it in
 // core.js (fetching, placing buses on a route, and the planner's live pass).
 import assert from 'node:assert/strict';
-import { handle } from '../live-proxy/worker.js';
+import { handle, safeHandle } from '../live-proxy/worker.js';
 import * as core from '../core.js';
 
 let passed = 0;
@@ -28,7 +28,7 @@ function upstream(answers, { lines = Object.keys(answers), edgeCache = true } = 
   };
   const store = new Map();
   const cache = edgeCache ? { match: async req => store.get(req.url)?.clone(), put: async (req, res) => { store.set(req.url, res); } } : null;
-  const deps = { fetchImpl, cache, state: { memo: new Map(), lines: null }, now: 1e9 };
+  const deps = { fetchImpl, cache, state: { memo: new Map(), lines: null, errors: new Map() }, now: 1e9 };
   return { calls, vehicleCalls: () => calls.filter(u => u !== AG).length, deps };
 }
 const env = { ALLOWED_ORIGINS: 'https://17hatsefer.kaangultekin.net' };
@@ -115,9 +115,10 @@ await test('without a line list (never read) well-formed names still work', asyn
 
 await test('each instance reuses a line\'s answer for 10 s, even without the edge cache', async () => {
   const u = upstream({ c1: sample, c5: 500 }, { edgeCache: false });
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
   await Promise.all([1, 2, 3].map(() => handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps)));
   await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 1, 'concurrent and repeated requests share one upstream call');
+  assert.equal(u.vehicleCalls(), 1, 'later requests reuse the answer');
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
   assert.equal(u.vehicleCalls(), 3, 'a failure (tried twice) is remembered briefly');
@@ -129,6 +130,21 @@ await test('each instance reuses a line\'s answer for 10 s, even without the edg
   u.deps.now += 8000;
   await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
   assert.equal(u.vehicleCalls(), 6, 'then asked again');
+});
+
+await test('a request never waits on another request\'s fetch', async () => {
+  // On Workers a cancelled request takes its fetches with it: anything else
+  // waiting on them would hang and be killed with a bare 500.
+  const u = upstream({ c1: sample }, { edgeCache: false });
+  const real = u.deps.fetchImpl;
+  let hang = true;
+  u.deps.fetchImpl = url => hang ? new Promise(() => {}) : real(url);
+  handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps);          // stuck on the line list and the line
+  await new Promise(r => setTimeout(r, 0));
+  hang = false;
+  const res = await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).hatlar.c1.araclar.length, 2, 'answered from its own fetch');
 });
 
 await test('a dropped connection or server error is tried once more; a 4xx is not', async () => {
@@ -173,6 +189,24 @@ await test('a batch answers every line, null for the ones upstream failed', asyn
   assert.equal(hatlar.c5, null);
   u.deps.now += 10001;
   assert.equal((await handle(req('/api/hatlar/c960/araclar'), env, {}, u.deps)).status, 502);
+});
+
+await test('nothing the worker throws escapes without CORS headers', async () => {
+  const u = upstream({ c1: sample, c9: sample });
+  u.deps.cache = { match: async req => { if (req.url.includes('/c9/')) throw new Error('cache broke'); }, put: async () => {} };
+  const res = await safeHandle(req('/api/araclar?hatlar=c1,c9'), env, {}, u.deps);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.hatlar.c1.araclar.length, 2, 'the other lines still answer');
+  assert.equal(body.hatlar.c9, null);
+  assert.equal(body.errors.c9, 'cache broke', 'the reason is reported');
+  const one = await safeHandle(req('/api/hatlar/c9/araclar'), env, {}, u.deps);
+  assert.equal(one.status, 502);
+  assert.equal((await one.json()).detail, 'cache broke');
+  const boom = await safeHandle(req('/api/hatlar/c1/araclar'), env, {}, { ...u.deps, state: null });
+  assert.equal(boom.status, 500);
+  assert.equal(boom.headers.get('Access-Control-Allow-Origin'), env.ALLOWED_ORIGINS);
+  assert.match((await boom.json()).detail, /null/);
 });
 
 // ── Core: fetching ───────────────────────────────────────────────────────────

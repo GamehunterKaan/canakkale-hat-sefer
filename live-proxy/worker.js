@@ -59,32 +59,36 @@ const json = (body, status, headers) => new Response(JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json; charset=utf-8', ...headers },
 });
 
+const describe = e => String(e?.message || e).slice(0, 200);
+
 // A number from a JSON value; null, '' and other non-numbers are NaN (+null is 0).
 const num = x => typeof x === 'number' ? x : typeof x === 'string' && x.trim() ? Number(x) : NaN;
 const UA = { Accept: 'application/json', 'User-Agent': 'CanakkaleHatSefer-live/1.0' };
 
 // Per-instance state. Tests pass their own through `deps.state`.
-const newState = () => ({ memo: new Map(), lines: null });
+//
+// It holds settled values only, never a promise still in flight: on Workers a
+// request must not wait on I/O that another request started. If that other
+// request is cancelled (the client gave up, the tab closed), its fetch is
+// cancelled with it, the shared promise never settles, and every request
+// waiting on it is killed as hung — a bare 500, with no CORS headers. Two
+// requests for the same line at once may both ask upstream; that is cheap.
+const newState = () => ({ memo: new Map(), lines: null, errors: new Map() });
 const shared = newState();
 
 // The municipality's line slugs, as a Set; null when never read successfully
 // (then any well-formed name is let through, so live keeps working).
 async function knownLines(state, now, fetchImpl) {
   const l = state.lines;
-  if (l && now < l.until) return l.promise;
-  const previous = l ? l.promise : Promise.resolve(null);
-  const entry = state.lines = { until: now + LINES_TTL_MS };
-  entry.promise = (async () => {
-    try {
-      const res = await fetchImpl(`${UPSTREAM}/api/rota/ag`, { headers: UA });
-      const data = res.ok ? await res.json() : null;
-      const slugs = (data?.hatlar || []).map(h => h?.slug).filter(s => typeof s === 'string' && SLUG.test(s));
-      if (slugs.length) return new Set(slugs);
-    } catch {}
-    entry.until = now + LINES_RETRY_MS;
-    return previous;                     // keep the last good list
-  })();
-  return entry.promise;
+  if (l && now < l.until) return l.set;
+  // Claim the re-read so concurrent requests don't each start one: until it
+  // lands they use the list there is (none at all: let through). A re-read
+  // that fails, or whose request is cancelled, is tried again a minute later.
+  state.lines = { until: now + LINES_RETRY_MS, set: l?.set ?? null };
+  const data = await fetchUpstream(`${UPSTREAM}/api/rota/ag`, fetchImpl);
+  const slugs = (Array.isArray(data?.hatlar) ? data.hatlar : []).map(h => h?.slug).filter(s => typeof s === 'string' && SLUG.test(s));
+  if (slugs.length) state.lines = { until: now + LINES_TTL_MS, set: new Set(slugs) };
+  return state.lines.set;
 }
 
 // One line's vehicles, from the instance's memory, else the edge cache, else
@@ -93,13 +97,23 @@ async function knownLines(state, now, fetchImpl) {
 // connection doesn't blank a line for everyone for the full CACHE_SECONDS.
 async function lineVehicles(slug, ctx, deps) {
   const { state = shared, now = Date.now() } = deps;
+  state.errors ??= new Map();
   const hit = state.memo.get(slug);
-  if (hit && now - hit.at < hit.ttl) return hit.promise;
+  if (hit && now - hit.at < hit.ttl) return hit.value;
+  let value;
+  try {
+    value = await fetchLine(slug, ctx, deps);
+  } catch (e) {
+    // Anything thrown on the way (cache, upstream body…) is this line's
+    // failure, not the request's: logged for `wrangler tail`, kept for the reply.
+    console.error('line', slug, e);
+    state.errors.set(slug, describe(e));
+    value = null;
+  }
+  if (value) state.errors.delete(slug);
   if (state.memo.size >= MEMO_MAX) state.memo.clear();
-  const entry = { at: now, ttl: CACHE_SECONDS * 1000 };
-  entry.promise = fetchLine(slug, ctx, deps).then(v => { if (v === null) entry.ttl = FAIL_MS; return v; });
-  state.memo.set(slug, entry);
-  return entry.promise;
+  state.memo.set(slug, { at: now, ttl: value ? CACHE_SECONDS * 1000 : FAIL_MS, value });
+  return value;
 }
 
 // The upstream's answer, tried again once when the connection fails, times
@@ -160,7 +174,8 @@ export async function handle(request, env = {}, ctx = {}, deps = {}) {
     const known = await knownLines(state, now, fetchImpl);
     if (known && !known.has(one[1])) return json({ error: 'unknown line' }, 404, cors);
     const data = await lineVehicles(one[1], ctx, deps);
-    return data ? json(data, 200, { ...cors, ...cacheControl }) : json({ error: 'upstream unavailable' }, 502, cors);
+    return data ? json(data, 200, { ...cors, ...cacheControl })
+      : json({ error: 'upstream unavailable', ...(state.errors?.has(one[1]) && { detail: state.errors.get(one[1]) }) }, 502, cors);
   }
   if (url.pathname === '/api/araclar' || url.pathname === '/api/araclar/') {
     const slugs = [...new Set((url.searchParams.get('hatlar') || '').split(',').map(s => s.trim()).filter(Boolean))];
@@ -170,9 +185,21 @@ export async function handle(request, env = {}, ctx = {}, deps = {}) {
     // its hourly list) answers null rather than failing the whole batch.
     const known = await knownLines(state, now, fetchImpl);
     const lists = await Promise.all(slugs.map(s => !known || known.has(s) ? lineVehicles(s, ctx, deps) : null));
-    return json({ hatlar: Object.fromEntries(slugs.map((s, i) => [s, lists[i]])) }, 200, { ...cors, ...cacheControl });
+    const errors = Object.fromEntries(slugs.filter((s, i) => lists[i] === null && state.errors?.has(s)).map(s => [s, state.errors.get(s)]));
+    return json({ hatlar: Object.fromEntries(slugs.map((s, i) => [s, lists[i]])), ...(Object.keys(errors).length && { errors }) }, 200, { ...cors, ...cacheControl });
   }
   return json({ error: 'not found' }, 404, cors);
 }
 
-export default { fetch: (request, env, ctx) => handle(request, env, ctx) };
+// Never let an exception escape: Cloudflare would answer a bare 500 without
+// CORS headers, which the browser reports as a CORS failure and hides the cause.
+export async function safeHandle(request, env = {}, ctx = {}, deps = {}) {
+  try {
+    return await handle(request, env, ctx, deps);
+  } catch (e) {
+    console.error('request failed', e);
+    return json({ error: 'internal', detail: describe(e) }, 500, corsHeaders(allowedOrigin(request, env)));
+  }
+}
+
+export default { fetch: (request, env, ctx) => safeHandle(request, env, ctx) };

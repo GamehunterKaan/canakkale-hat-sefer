@@ -36,6 +36,9 @@ const SLUG = /^[a-z0-9-]{1,40}$/;
 const LINES_TTL_MS = 60 * 60 * 1000;    // re-read the line list hourly
 const LINES_RETRY_MS = 60 * 1000;       // …or a minute after a failed read
 const MEMO_MAX = 200;                    // bound on cached lines per instance
+const FAIL_MS = 2000;                    // a failed line is asked again this soon
+const UPSTREAM_TRIES = 2;                // the upstream now and then drops a connection
+const UPSTREAM_TIMEOUT_MS = 3000;        // …which then hangs ~3.5 s; answers take ~0.5-1.3 s
 
 function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');
@@ -86,15 +89,32 @@ async function knownLines(state, now, fetchImpl) {
 
 // One line's vehicles, from the instance's memory, else the edge cache, else
 // upstream. null when the upstream fails or answers something that is not
-// its vehicle list (remembered for CACHE_SECONDS too).
+// its vehicle list; a failure is remembered only for FAIL_MS, so one dropped
+// connection doesn't blank a line for everyone for the full CACHE_SECONDS.
 async function lineVehicles(slug, ctx, deps) {
   const { state = shared, now = Date.now() } = deps;
   const hit = state.memo.get(slug);
-  if (hit && now - hit.at < CACHE_SECONDS * 1000) return hit.promise;
+  if (hit && now - hit.at < hit.ttl) return hit.promise;
   if (state.memo.size >= MEMO_MAX) state.memo.clear();
-  const promise = fetchLine(slug, ctx, deps);
-  state.memo.set(slug, { at: now, promise });
-  return promise;
+  const entry = { at: now, ttl: CACHE_SECONDS * 1000 };
+  entry.promise = fetchLine(slug, ctx, deps).then(v => { if (v === null) entry.ttl = FAIL_MS; return v; });
+  state.memo.set(slug, entry);
+  return entry.promise;
+}
+
+// The upstream's answer, tried again once when the connection fails, times
+// out or the server errors. A 4xx is an answer, not a hiccup: not retried.
+async function fetchUpstream(url, fetchImpl) {
+  for (let i = 1; ; i++) {
+    const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), UPSTREAM_TIMEOUT_MS);
+    try {
+      const res = await fetchImpl(url, { headers: UA, signal: ctrl.signal });
+      if (res.ok) return await res.json();
+      if (res.status < 500 || i >= UPSTREAM_TRIES) return null;
+    } catch {
+      if (i >= UPSTREAM_TRIES) return null;
+    } finally { clearTimeout(timer); }
+  }
 }
 
 async function fetchLine(slug, ctx, { cache = globalThis.caches?.default, fetchImpl = fetch }) {
@@ -102,12 +122,7 @@ async function fetchLine(slug, ctx, { cache = globalThis.caches?.default, fetchI
   const key = new Request(url);
   const hit = cache && await cache.match(key);
   if (hit) return hit.json();
-  let data;
-  try {
-    const res = await fetchImpl(url, { headers: UA });
-    if (!res.ok) return null;
-    data = await res.json();
-  } catch { return null; }
+  const data = await fetchUpstream(url, fetchImpl);
   if (!Array.isArray(data?.araclar)) return null;
   // Keep only what the app reads.
   const body = { araclar: data.araclar.filter(a => a && Number.isFinite(num(a.lat)) && Number.isFinite(num(a.lng))).map(a => ({

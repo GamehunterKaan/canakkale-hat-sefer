@@ -13,13 +13,15 @@ async function test(name, fn) {
 
 // ── Worker ────────────────────────────────────────────────────────────────────
 const UP = 'https://ulasim.canakkale.bel.tr/api/hatlar/', AG = 'https://ulasim.canakkale.bel.tr/api/rota/ag';
-// A stubbed municipality: `answers` per line (object, HTTP status, or Error);
+// A stubbed municipality: `answers` per line (object, HTTP status, or Error;
+// an array of those is answered in turn, one per call);
 // `lines` = its line list (default: the lines answered), or a status/Error.
 function upstream(answers, { lines = Object.keys(answers), edgeCache = true } = {}) {
   const calls = [];
   const fetchImpl = async url => {
     calls.push(url);
-    const a = url === AG ? (Array.isArray(lines) ? { hatlar: lines.map(slug => ({ slug })) } : lines) : answers[url.slice(UP.length).split('/')[0]];
+    let a = url === AG ? (Array.isArray(lines) ? { hatlar: lines.map(slug => ({ slug })) } : lines) : answers[url.slice(UP.length).split('/')[0]];
+    if (Array.isArray(a)) a = a.length > 1 ? a.shift() : a[0];
     if (a === undefined || a instanceof Error) throw a || new Error('no route');
     if (typeof a === 'number') return new Response('err', { status: a });
     return new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } });
@@ -118,10 +120,25 @@ await test('each instance reuses a line\'s answer for 10 s, even without the edg
   assert.equal(u.vehicleCalls(), 1, 'concurrent and repeated requests share one upstream call');
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 2, 'a failure is remembered too');
-  u.deps.now += 10001;
+  assert.equal(u.vehicleCalls(), 3, 'a failure (tried twice) is remembered briefly');
+  u.deps.now += 2001;
+  await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 5, '…and asked again after 2 s');
   await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 3, 'then asked again');
+  assert.equal(u.vehicleCalls(), 5, 'a good answer is still fresh');
+  u.deps.now += 8000;
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 6, 'then asked again');
+});
+
+await test('a dropped connection or server error is tried once more; a 4xx is not', async () => {
+  const u = upstream({ c1: [new Error('reset'), sample], c3: [502, sample], c5: [404, sample], c7: [new Error('a'), new Error('b'), sample] }, { edgeCache: false });
+  const { hatlar } = await (await handle(req('/api/araclar?hatlar=c1,c3,c5,c7'), env, {}, u.deps)).json();
+  assert.equal(hatlar.c1.araclar.length, 2, 'retried after a dropped connection');
+  assert.equal(hatlar.c3.araclar.length, 2, 'retried after a 5xx');
+  assert.equal(hatlar.c5, null, 'a 404 is final');
+  assert.equal(hatlar.c7, null, 'gives up after two tries');
+  assert.equal(u.vehicleCalls(), 7);
 });
 
 await test('answers are shared through the edge cache across instances', async () => {
@@ -185,6 +202,12 @@ await test('live is off until a proxy is configured, and then batches its reques
   assert.equal(calls.length, 3, 'stale ones are asked again');
   const down = await core.fetchLiveLines(['x'], { fetchImpl: async () => { throw new Error('offline'); }, now: 30000 });
   assert.equal(down.get('x'), null, 'never throws');
+  // A line that answered recently keeps that answer through a failed refresh…
+  const flaky = await core.fetchLiveLines(['l3'], { fetchImpl: async () => { throw new Error('reset'); }, now: 40000 });
+  assert.equal(flaky.get('l3')?.[0]?.id, 'l3', 'held through one failure');
+  // …but not forever.
+  const gone = await core.fetchLiveLines(['l3'], { fetchImpl: async () => { throw new Error('reset'); }, now: 80000 });
+  assert.equal(gone.get('l3'), null, 'unknown once the held answer is old');
   core.setLiveApiBase('');
 });
 

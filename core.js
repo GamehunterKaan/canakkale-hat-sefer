@@ -970,7 +970,7 @@ export const lastBusRunning = (onRoad, buses) => (buses ? buses.length > 0 : onR
 // = live tracking off: every caller then falls back to the timetable.
 export const LIVE_API_BASE = 'https://canakkale-hat-sefer-live.17bus-notify.workers.dev';
 export const LIVE_REFRESH_MS = 15000;
-const LIVE_TIMEOUT_MS = 5000;
+const LIVE_TIMEOUT_MS = 9000;     // the worker may retry a dropped upstream call (2 × 3 s)
 const LIVE_BATCH = 20;
 const LIVE_OFF_ROUTE_M = 150;    // farther than this from its direction's shape = not on the route
 const LIVE_AT_STOP_M = 40;       // within this of a stop along the shape = at it
@@ -978,15 +978,19 @@ const LIVE_TERMINAL_M = 60;      // this close past the first stop = still at th
 
 let _liveBase = LIVE_API_BASE.replace(/\/+$/, '');
 export const liveEnabled = () => !!_liveBase;
-export const setLiveApiBase = base => { _liveBase = (base || '').replace(/\/+$/, ''); _liveCache.clear(); };
+export const setLiveApiBase = base => { _liveBase = (base || '').replace(/\/+$/, ''); _liveCache.clear(); _liveLastGood.clear(); };
 
 const _liveCache = new Map();    // slug → { at, promise → araclar[] | null }
+const _liveLastGood = new Map(); // slug → { at, list }: the line's last real answer
+const LIVE_HOLD_MS = 45000;      // a failed refresh shows that answer while it is this young
 
 // The vehicles of several lines, batched through the worker: Map(slug →
 // vehicles[] | null). null = unknown (live off, offline, the line failed) —
 // never throws, so every caller degrades to the timetable. Answers younger
 // than maxAgeMs are reused, failures included, so a dead worker is not
-// asked again on every paint.
+// asked again on every paint. The municipality now and then drops a request:
+// a line that answered within LIVE_HOLD_MS keeps that answer through it
+// rather than flashing "could not load".
 export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxAgeMs = 8000, now = Date.now() } = {}) {
   const want = [...new Set(slugs.filter(Boolean))];
   if (!_liveBase) return new Map(want.map(s => [s, null]));
@@ -1000,7 +1004,11 @@ export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxA
         return r.ok ? (await r.json())?.hatlar || null : null;
       } catch { return null; } finally { clearTimeout(timer); }
     })();
-    for (const s of chunk) _liveCache.set(s, { at: now, promise: batch.then(h => Array.isArray(h?.[s]?.araclar) ? h[s].araclar : null) });
+    for (const s of chunk) _liveCache.set(s, { at: now, promise: batch.then(h => {
+      if (Array.isArray(h?.[s]?.araclar)) { _liveLastGood.set(s, { at: now, list: h[s].araclar }); return h[s].araclar; }
+      const held = _liveLastGood.get(s);
+      return held && now - held.at < LIVE_HOLD_MS ? held.list : null;
+    }) });
   }
   const lists = await Promise.all(want.map(s => _liveCache.get(s).promise));
   return new Map(want.map((s, i) => [s, lists[i]]));

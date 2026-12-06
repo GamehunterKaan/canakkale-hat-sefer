@@ -958,7 +958,7 @@ function applyTheme(mode) {
     effective = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
   document.documentElement.setAttribute('data-theme', effective);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', effective === 'light' ? '#ffffff' : '#0f1c27');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', effective === 'light' ? '#ffffff' : '#1a1f26');
   // Update active state on theme buttons
   document.querySelectorAll('.theme-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.themeOpt === mode);

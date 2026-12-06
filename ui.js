@@ -2740,6 +2740,18 @@ async function trackRoute(code, dir) {
   rb.disabled = false;
   if (window._map) window._map.invalidateSize();
   await selectTrackPath(trackedPathIdx);
+  // Opened without a direction (the timetable's Live button): if this one has
+  // no bus on it and another does, show that one. The answer is cached, so
+  // this costs no request; a direction the user picked meanwhile wins.
+  if (dir == null && trackedPaths.length > 1) {
+    const gen = _trackGen;
+    const lists = await liveFor(trackedPaths.map(pe => pe.path));
+    const busy = l => (l || []).some(b => b.onRoute);
+    if (gen === _trackGen && !busy(lists[trackedPathIdx])) {
+      const i = lists.findIndex(busy);
+      if (i >= 0) await selectTrackPath(i);
+    }
+  }
   trackTimer = setInterval(() => {
     if (!document.hidden && document.getElementById('scr-planner')?.classList.contains('active')) selectTrackPath(trackedPathIdx, true);
   }, LIVE_REFRESH_MS);

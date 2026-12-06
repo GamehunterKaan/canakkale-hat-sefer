@@ -287,7 +287,12 @@ function renderSchedule() {
   tabRow.innerHTML = '';
   panels.innerHTML = '';
 
+  // Day-of-week timetables ("Cuma") only replace their lines on those days,
+  // inside the regular tab (scheduleForDay merges them in on the day): they
+  // get no tab of their own. Their lines' cards say so instead.
+  const overrides = getSchedule().schedules.filter(x => x.kind === 'recurring' && !x.unavailable);
   for (const source of getSchedule().schedules) {
+    if (source.kind === 'recurring') continue;
     const isActive = source.id === activeId;
     const s = isActive ? active : source;
     const btn = document.createElement('button');
@@ -308,11 +313,12 @@ function renderSchedule() {
       const message = document.createElement('p');
       message.textContent = t('schedUnavailable');
       panel.appendChild(message);
-    } else renderRouteCards(s.routes || {}, panel.id, isActive);
+    } else renderRouteCards(s.routes || {}, panel.id, isActive, overrideNotes(s, overrides));
 
     // renderRouteCards owns the panel's innerHTML, so the PDF link goes in
     // afterwards, pinned above the cards.
-    for (const source of [{ url:s.url }, ...(s.appliedOverrides || [])].reverse()) {
+    const seen = new Set();
+    for (const source of [{ url:s.url }, ...(s.appliedOverrides || [])].filter(x => !seen.has(x.url) && seen.add(x.url)).reverse()) {
       const pdfLink = schedPdfLink(source.url, source.label);
       if (pdfLink) panel.insertBefore(pdfLink, panel.firstChild);
     }
@@ -330,6 +336,20 @@ function renderSchedule() {
 
   switchSchedTab(activeId ?? 'none');
   highlightNextTimes();
+}
+
+// Lines of a tab that a day-of-week timetable replaces on some of its days:
+// code → { label, url, applied } (applied = in force in this tab today).
+function overrideNotes(tab, overrides) {
+  const days = tab.kind === 'weekday' ? [1, 2, 3, 4, 5] : tab.kind === 'weekend' ? [0, 6] : [];
+  const notes = {};
+  for (const o of overrides) {
+    if (!o.weekdays?.some(d => days.includes(d))) continue;
+    const applied = (tab.appliedOverrides || []).some(a => a.id === o.id);
+    for (const [code, route] of Object.entries(o.routes || {}))
+      notes[code] ||= { label: schedDayLabel(o.label || o.id), url: route.url, applied };
+  }
+  return notes;
 }
 
 // "Open PDF" button linking to the municipality timetable this tab was parsed
@@ -377,7 +397,7 @@ function timeChip(time, block, usualEnd) {
   }).join('');
 }
 
-function renderRouteCards(routeMap, panelId, isToday) {
+function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
   const cont = document.getElementById(panelId);
   cont.innerHTML = '';
   const codes = Object.keys(routeMap).sort((a, b) => a.localeCompare(b, 'tr'));
@@ -435,12 +455,20 @@ function renderRouteCards(routeMap, panelId, isToday) {
     const pdfDest    = entry.code ? name : name.replace(/^[A-ZÇŞĞÜÖİ0-9]+\s*/i, '').trim();
     const displayName = esc(pdfDest || name);
     // Live tracker for the line, when live positions are available.
-    const liveBtn = liveEnabled() && getPathCache().some(pe => pe.path.displayRouteCode === displayCode)
+    // (trackRoute waits for the route data itself, so the button does not
+    // depend on the planner having loaded it yet.)
+    const liveBtn = liveEnabled() && (entry.slug || getPathCache().some(pe => pe.path.displayRouteCode === displayCode))
       ? '<button class="sched-track-btn" onclick="event.stopPropagation();trackRoute(\'' + esc(displayCode) + '\')">'
         + '<span style="font-size:.8rem;line-height:1">🚌</span>' + t('canli') + '</button>' : '';
     // The municipality's printable timetable for this line and day.
     const pdfBtn = /^https?:\/\//i.test(entry.url || '')
       ? '<a class="sched-line-pdf" href="' + esc(entry.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t('schedOpenPdfTitle')) + '">📄 ' + esc(t('schedOpenPdf')) + '</a>' : '';
+    // A day-of-week timetable for this line: in force today, or a link to it.
+    const note = notes[entry.code || code];
+    const noteHtml = !note ? '' : note.applied
+      ? '<div class="sched-override-note">' + esc(t('schedOverrideToday', { day: note.label })) + '</div>'
+      : '<div class="sched-override-note">' + esc(t('schedOverrideOther', { day: note.label }))
+        + (/^https?:\/\//i.test(note.url || '') ? ' <a href="' + esc(note.url) + '" target="_blank" rel="noopener noreferrer">' + esc(t('schedOverrideLink', { day: note.label })) + '</a>' : '') + '</div>';
 
     const card = document.createElement('div');
     card.className = 'route-card';
@@ -457,7 +485,7 @@ function renderRouteCards(routeMap, panelId, isToday) {
           '<span class="rc-chevron">▼</span>' +
         '</div>' +
       '</div>' +
-      '<div class="route-card-body">' + body + (pdfBtn ? '<div class="sched-line-links">' + pdfBtn + '</div>' : '') + '</div>';
+      '<div class="route-card-body">' + noteHtml + body + (pdfBtn ? '<div class="sched-line-links">' + pdfBtn + '</div>' : '') + '</div>';
     cont.appendChild(card);
     shown++;
   }
@@ -587,10 +615,15 @@ function saveSettings() { try { localStorage.setItem('bm_settings_v1', JSON.stri
 // ══════════════════════════════════════════════════════════════
 if (!SETTINGS.lang) { SETTINGS.lang = /^tr/i.test(navigator.language || '') ? 'tr' : 'en'; saveSettings(); }
 // Common municipality day labels → English (data otherwise stays Turkish).
-const SCHED_DAY_LABELS_EN = { 'Hafta İçi': 'Weekday', 'Hafta Sonu': 'Weekend', 'Cumartesi': 'Saturday', 'Pazar': 'Sunday' };
+const SCHED_DAY_LABELS_EN = { 'Hafta İçi': 'Weekday', 'Hafta Sonu': 'Weekend', 'Pazartesi': 'Monday', 'Salı': 'Tuesday',
+  'Çarşamba': 'Wednesday', 'Perşembe': 'Thursday', 'Cuma': 'Friday', 'Cumartesi': 'Saturday', 'Pazar': 'Sunday' };
 function schedDayLabel(label) {
-  if (lang() === 'en' && label && SCHED_DAY_LABELS_EN[label.trim()]) return SCHED_DAY_LABELS_EN[label.trim()];
-  return label;
+  if (!label) return label;
+  // The site spells some day types in capitals ("CUMA"): show "Cuma".
+  let l = label.trim();
+  if (l === l.toLocaleUpperCase('tr') && /\p{L}/u.test(l))
+    l = l.toLocaleLowerCase('tr').replace(/(^|\s)\p{L}/gu, c => c.toLocaleUpperCase('tr'));
+  return lang() === 'en' && SCHED_DAY_LABELS_EN[l] ? SCHED_DAY_LABELS_EN[l] : l;
 }
 // Active UI language. NOT named `L` — that's Leaflet's global.
 function lang() { return SETTINGS.lang === 'en' ? 'en' : 'tr'; }

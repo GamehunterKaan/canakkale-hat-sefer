@@ -10,21 +10,42 @@
 //   GET /api/araclar?hatlar=c1,c960,…      up to MAX_LINES lines in one request:
 //                                          { hatlar: { c1: {…} | null, … } }
 //
-// Configuration (wrangler.toml [vars]):
-//   ALLOWED_ORIGINS  comma-separated origins that may read the answers;
+// Abuse guards. None of them can stop someone from spending the account's
+// daily request quota (a refused request is still a request), but they keep
+// the worker from multiplying traffic onto the municipality's server:
+//   • Origin: only pages on ALLOWED_ORIGINS (and localhost) are answered.
+//     Scripts can fake the header; this only turns away casual use.
+//   • Rate limit: RATE_LIMIT_PER_MIN requests a minute per client IP, per
+//     Cloudflare location, through the RATE_LIMITER binding (skipped if the
+//     binding is not configured).
+//   • Known lines only: the line list is read from the municipality once an
+//     hour; other names are refused without asking upstream.
+//   • Memory cache: each worker instance reuses a line's answer (failures
+//     too) for CACHE_SECONDS and shares in-flight requests, on top of the
+//     edge cache (which only works on a custom domain, not *.workers.dev).
+//
+// Configuration (wrangler.toml):
+//   ALLOWED_ORIGINS  comma-separated origins that may use the worker;
 //                    http://localhost:<any port> is always allowed for dev.
+//   RATE_LIMITER     rate-limit binding ([[ratelimits]]); optional.
 
 const UPSTREAM = 'https://ulasim.canakkale.bel.tr';
 const CACHE_SECONDS = 10;
 const MAX_LINES = 20;
 const SLUG = /^[a-z0-9-]{1,40}$/;
+const LINES_TTL_MS = 60 * 60 * 1000;    // re-read the line list hourly
+const LINES_RETRY_MS = 60 * 1000;       // …or a minute after a failed read
+const MEMO_MAX = 200;                    // bound on cached lines per instance
 
-function corsHeaders(request, env) {
+function allowedOrigin(request, env) {
   const origin = request.headers.get('Origin');
   const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean);
-  const ok = origin && (allowed.includes('*') || allowed.includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin));
+  return origin && (allowed.includes('*') || allowed.includes(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))
+    ? origin : null;
+}
+function corsHeaders(origin) {
   return {
-    ...(ok && { 'Access-Control-Allow-Origin': origin }),
+    ...(origin && { 'Access-Control-Allow-Origin': origin }),
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
@@ -37,17 +58,53 @@ const json = (body, status, headers) => new Response(JSON.stringify(body), {
 
 // A number from a JSON value; null, '' and other non-numbers are NaN (+null is 0).
 const num = x => typeof x === 'number' ? x : typeof x === 'string' && x.trim() ? Number(x) : NaN;
+const UA = { Accept: 'application/json', 'User-Agent': 'CanakkaleHatSefer-live/1.0' };
 
-// One line's vehicles: from the edge cache, else upstream. null when the
-// upstream fails or answers something that is not its vehicle list.
-async function lineVehicles(slug, ctx, { cache = globalThis.caches?.default, fetchImpl = fetch } = {}) {
+// Per-instance state. Tests pass their own through `deps.state`.
+const newState = () => ({ memo: new Map(), lines: null });
+const shared = newState();
+
+// The municipality's line slugs, as a Set; null when never read successfully
+// (then any well-formed name is let through, so live keeps working).
+async function knownLines(state, now, fetchImpl) {
+  const l = state.lines;
+  if (l && now < l.until) return l.promise;
+  const previous = l ? l.promise : Promise.resolve(null);
+  const entry = state.lines = { until: now + LINES_TTL_MS };
+  entry.promise = (async () => {
+    try {
+      const res = await fetchImpl(`${UPSTREAM}/api/rota/ag`, { headers: UA });
+      const data = res.ok ? await res.json() : null;
+      const slugs = (data?.hatlar || []).map(h => h?.slug).filter(s => typeof s === 'string' && SLUG.test(s));
+      if (slugs.length) return new Set(slugs);
+    } catch {}
+    entry.until = now + LINES_RETRY_MS;
+    return previous;                     // keep the last good list
+  })();
+  return entry.promise;
+}
+
+// One line's vehicles, from the instance's memory, else the edge cache, else
+// upstream. null when the upstream fails or answers something that is not
+// its vehicle list (remembered for CACHE_SECONDS too).
+async function lineVehicles(slug, ctx, deps) {
+  const { state = shared, now = Date.now() } = deps;
+  const hit = state.memo.get(slug);
+  if (hit && now - hit.at < CACHE_SECONDS * 1000) return hit.promise;
+  if (state.memo.size >= MEMO_MAX) state.memo.clear();
+  const promise = fetchLine(slug, ctx, deps);
+  state.memo.set(slug, { at: now, promise });
+  return promise;
+}
+
+async function fetchLine(slug, ctx, { cache = globalThis.caches?.default, fetchImpl = fetch }) {
   const url = `${UPSTREAM}/api/hatlar/${slug}/araclar`;
   const key = new Request(url);
   const hit = cache && await cache.match(key);
   if (hit) return hit.json();
   let data;
   try {
-    const res = await fetchImpl(url, { headers: { Accept: 'application/json', 'User-Agent': 'CanakkaleHatSefer-live/1.0' } });
+    const res = await fetchImpl(url, { headers: UA });
     if (!res.ok) return null;
     data = await res.json();
   } catch { return null; }
@@ -66,15 +123,27 @@ async function lineVehicles(slug, ctx, { cache = globalThis.caches?.default, fet
 }
 
 export async function handle(request, env = {}, ctx = {}, deps = {}) {
-  const cors = corsHeaders(request, env);
+  const origin = allowedOrigin(request, env), cors = corsHeaders(origin);
+  if (!origin) return json({ error: 'origin not allowed' }, 403, cors);
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (request.method !== 'GET' && request.method !== 'HEAD') return json({ error: 'method not allowed' }, 405, { ...cors, Allow: 'GET, HEAD, OPTIONS' });
+
+  if (env.RATE_LIMITER) {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    let ok = true;
+    try { ok = (await env.RATE_LIMITER.limit({ key: ip })).success; } catch { /* limiter down: let it through */ }
+    if (!ok) return json({ error: 'too many requests' }, 429, { ...cors, 'Retry-After': '60' });
+  }
+
   const url = new URL(request.url);
+  const { state = shared, now = Date.now(), fetchImpl = fetch } = deps;
   const cacheControl = { 'Cache-Control': `public, max-age=${CACHE_SECONDS}` };
 
   const one = /^\/api\/hatlar\/([^/]+)\/araclar\/?$/.exec(url.pathname);
   if (one) {
     if (!SLUG.test(one[1])) return json({ error: 'bad line' }, 400, cors);
+    const known = await knownLines(state, now, fetchImpl);
+    if (known && !known.has(one[1])) return json({ error: 'unknown line' }, 404, cors);
     const data = await lineVehicles(one[1], ctx, deps);
     return data ? json(data, 200, { ...cors, ...cacheControl }) : json({ error: 'upstream unavailable' }, 502, cors);
   }
@@ -82,7 +151,10 @@ export async function handle(request, env = {}, ctx = {}, deps = {}) {
     const slugs = [...new Set((url.searchParams.get('hatlar') || '').split(',').map(s => s.trim()).filter(Boolean))];
     if (!slugs.length || slugs.length > MAX_LINES || !slugs.every(s => SLUG.test(s)))
       return json({ error: `hatlar: 1-${MAX_LINES} line slugs, comma separated` }, 400, cors);
-    const lists = await Promise.all(slugs.map(s => lineVehicles(s, ctx, deps)));
+    // A line the worker does not know yet (the app's data may be newer than
+    // its hourly list) answers null rather than failing the whole batch.
+    const known = await knownLines(state, now, fetchImpl);
+    const lists = await Promise.all(slugs.map(s => !known || known.has(s) ? lineVehicles(s, ctx, deps) : null));
     return json({ hatlar: Object.fromEntries(slugs.map((s, i) => [s, lists[i]])) }, 200, { ...cors, ...cacheControl });
   }
   return json({ error: 'not found' }, 404, cors);

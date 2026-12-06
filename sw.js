@@ -17,6 +17,8 @@ const SHELL_ASSETS = [
   './icons/favicon-96x96.png',
   './icons/favicon.svg',
   './icons/apple-touch-icon.png',
+  './fonts/archivo-latin.woff2',      // self-hosted UI font (no third-party request)
+  './fonts/archivo-latin-ext.woff2',  // Turkish letters (ş ğ İ) live in this subset
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
 ];

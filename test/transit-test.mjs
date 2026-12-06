@@ -307,7 +307,7 @@ try {
       renderScheduleHealth() {}, highlightNextTimes() {}, SCHED_DAY_LABELS_EN: {},
       switchSchedTab: id => { activeTab = id; }, t: createT(() => 'tr'),
       esc: value => String(value), liveEnabled: () => true, lang: () => 'tr',
-      getPathCache: () => network.paths, expressBase: () => null, schedCodeNorm: s => s,
+      getPathCache: () => network.paths, expressBase: () => null, schedCodeNorm: s => s, ic: () => '',
     });
     vm.runInContext(ui.slice(ui.indexOf('const schedNowMins'), ui.indexOf('// ── Schedule tab')), context);
     vm.runInContext(ui.slice(ui.indexOf('function renderSchedule()'), ui.indexOf('function highlightNextTimes()')), context);

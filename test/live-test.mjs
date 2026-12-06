@@ -2,7 +2,7 @@
 // municipality's vehicle API (live-proxy/worker.js) and the app's use of it in
 // core.js (fetching, placing buses on a route, and the planner's live pass).
 import assert from 'node:assert/strict';
-import { handle } from '../live-proxy/worker.js';
+import { handle, safeHandle } from '../live-proxy/worker.js';
 import * as core from '../core.js';
 
 let passed = 0;
@@ -13,20 +13,22 @@ async function test(name, fn) {
 
 // ── Worker ────────────────────────────────────────────────────────────────────
 const UP = 'https://ulasim.canakkale.bel.tr/api/hatlar/', AG = 'https://ulasim.canakkale.bel.tr/api/rota/ag';
-// A stubbed municipality: `answers` per line (object, HTTP status, or Error);
+// A stubbed municipality: `answers` per line (object, HTTP status, or Error;
+// an array of those is answered in turn, one per call);
 // `lines` = its line list (default: the lines answered), or a status/Error.
 function upstream(answers, { lines = Object.keys(answers), edgeCache = true } = {}) {
   const calls = [];
   const fetchImpl = async url => {
     calls.push(url);
-    const a = url === AG ? (Array.isArray(lines) ? { hatlar: lines.map(slug => ({ slug })) } : lines) : answers[url.slice(UP.length).split('/')[0]];
+    let a = url === AG ? (Array.isArray(lines) ? { hatlar: lines.map(slug => ({ slug })) } : lines) : answers[url.slice(UP.length).split('/')[0]];
+    if (Array.isArray(a)) a = a.length > 1 ? a.shift() : a[0];
     if (a === undefined || a instanceof Error) throw a || new Error('no route');
     if (typeof a === 'number') return new Response('err', { status: a });
     return new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } });
   };
   const store = new Map();
   const cache = edgeCache ? { match: async req => store.get(req.url)?.clone(), put: async (req, res) => { store.set(req.url, res); } } : null;
-  const deps = { fetchImpl, cache, state: { memo: new Map(), lines: null }, now: 1e9 };
+  const deps = { fetchImpl, cache, state: { memo: new Map(), lines: null, errors: new Map() }, now: 1e9 };
   return { calls, vehicleCalls: () => calls.filter(u => u !== AG).length, deps };
 }
 const env = { ALLOWED_ORIGINS: 'https://17hatsefer.kaangultekin.net' };
@@ -113,15 +115,72 @@ await test('without a line list (never read) well-formed names still work', asyn
 
 await test('each instance reuses a line\'s answer for 10 s, even without the edge cache', async () => {
   const u = upstream({ c1: sample, c5: 500 }, { edgeCache: false });
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
   await Promise.all([1, 2, 3].map(() => handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps)));
   await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 1, 'concurrent and repeated requests share one upstream call');
+  assert.equal(u.vehicleCalls(), 1, 'later requests reuse the answer');
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
   await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 2, 'a failure is remembered too');
-  u.deps.now += 10001;
+  assert.equal(u.vehicleCalls(), 3, 'a failure (tried twice) is remembered briefly');
+  u.deps.now += 2001;
+  await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 5, '…and asked again after 2 s');
   await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
-  assert.equal(u.vehicleCalls(), 3, 'then asked again');
+  assert.equal(u.vehicleCalls(), 5, 'a good answer is still fresh');
+  u.deps.now += 8000;
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 6, 'then asked again');
+});
+
+await test('a recent answer is served at once while a fresh one is fetched in the background', async () => {
+  const u = upstream({ c9: [sample, 502, 502, { araclar: [{ id: 'new', yon: '1', lat: 40.2, lng: 26.5 }] }] }, { edgeCache: false });
+  const real = u.deps.fetchImpl;
+  let gate = null;                       // while set, upstream waits for it
+  u.deps.fetchImpl = async url => { if (gate) await gate.promise; return real(url); };
+  const hold = () => { let open; gate = { promise: new Promise(r => { open = r; }), open }; };
+  const pending = [], ctx = { waitUntil: p => pending.push(p) };
+  const ask = async () => (await (await handle(req('/api/araclar?hatlar=c9'), env, ctx, u.deps)).json()).hatlar.c9;
+  assert.equal((await ask()).araclar.length, 2, 'cold: waits for upstream');
+  u.deps.now += 15000;
+  hold();
+  assert.equal((await ask()).araclar.length, 2, 'stale: answered straight away…');
+  assert.equal(pending.length, 1, '…and refreshed in the background');
+  assert.equal((await ask()).araclar.length, 2);
+  assert.equal(pending.length, 1, 'one refresh at a time');
+  gate.open(); gate = null;
+  await Promise.all(pending);
+  assert.equal((await ask()).araclar.length, 2, 'a failed refresh keeps the good answer');
+  assert.equal(pending.length, 2, 'and the next request tries again');
+  await Promise.all(pending);
+  assert.equal((await ask())?.araclar[0].id, 'new', 'then the fresh answer is served');
+  u.deps.now += 61000;
+  u.deps.fetchImpl = async () => { throw new Error('down'); };
+  assert.equal(await ask(), null, 'nothing older than a minute is passed off as live');
+});
+
+await test('a request never waits on another request\'s fetch', async () => {
+  // On Workers a cancelled request takes its fetches with it: anything else
+  // waiting on them would hang and be killed with a bare 500.
+  const u = upstream({ c1: sample }, { edgeCache: false });
+  const real = u.deps.fetchImpl;
+  let hang = true;
+  u.deps.fetchImpl = url => hang ? new Promise(() => {}) : real(url);
+  handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps);          // stuck on the line list and the line
+  await new Promise(r => setTimeout(r, 0));
+  hang = false;
+  const res = await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps);
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).hatlar.c1.araclar.length, 2, 'answered from its own fetch');
+});
+
+await test('a dropped connection or server error is tried once more; a 4xx is not', async () => {
+  const u = upstream({ c1: [new Error('reset'), sample], c3: [502, sample], c5: [404, sample], c7: [new Error('a'), new Error('b'), sample] }, { edgeCache: false });
+  const { hatlar } = await (await handle(req('/api/araclar?hatlar=c1,c3,c5,c7'), env, {}, u.deps)).json();
+  assert.equal(hatlar.c1.araclar.length, 2, 'retried after a dropped connection');
+  assert.equal(hatlar.c3.araclar.length, 2, 'retried after a 5xx');
+  assert.equal(hatlar.c5, null, 'a 404 is final');
+  assert.equal(hatlar.c7, null, 'gives up after two tries');
+  assert.equal(u.vehicleCalls(), 7);
 });
 
 await test('answers are shared through the edge cache across instances', async () => {
@@ -158,6 +217,24 @@ await test('a batch answers every line, null for the ones upstream failed', asyn
   assert.equal((await handle(req('/api/hatlar/c960/araclar'), env, {}, u.deps)).status, 502);
 });
 
+await test('nothing the worker throws escapes without CORS headers', async () => {
+  const u = upstream({ c1: sample, c9: sample });
+  u.deps.cache = { match: async req => { if (req.url.includes('/c9/')) throw new Error('cache broke'); }, put: async () => {} };
+  const res = await safeHandle(req('/api/araclar?hatlar=c1,c9'), env, {}, u.deps);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.hatlar.c1.araclar.length, 2, 'the other lines still answer');
+  assert.equal(body.hatlar.c9, null);
+  assert.equal(body.errors.c9, 'cache broke', 'the reason is reported');
+  const one = await safeHandle(req('/api/hatlar/c9/araclar'), env, {}, u.deps);
+  assert.equal(one.status, 502);
+  assert.equal((await one.json()).detail, 'cache broke');
+  const boom = await safeHandle(req('/api/hatlar/c1/araclar'), env, {}, { ...u.deps, state: null });
+  assert.equal(boom.status, 500);
+  assert.equal(boom.headers.get('Access-Control-Allow-Origin'), env.ALLOWED_ORIGINS);
+  assert.match((await boom.json()).detail, /null/);
+});
+
 // ── Core: fetching ───────────────────────────────────────────────────────────
 await test('live is off until a proxy is configured, and then batches its requests', async () => {
   let calls = [];
@@ -185,6 +262,12 @@ await test('live is off until a proxy is configured, and then batches its reques
   assert.equal(calls.length, 3, 'stale ones are asked again');
   const down = await core.fetchLiveLines(['x'], { fetchImpl: async () => { throw new Error('offline'); }, now: 30000 });
   assert.equal(down.get('x'), null, 'never throws');
+  // A line that answered recently keeps that answer through a failed refresh…
+  const flaky = await core.fetchLiveLines(['l3'], { fetchImpl: async () => { throw new Error('reset'); }, now: 40000 });
+  assert.equal(flaky.get('l3')?.[0]?.id, 'l3', 'held through one failure');
+  // …but not forever.
+  const gone = await core.fetchLiveLines(['l3'], { fetchImpl: async () => { throw new Error('reset'); }, now: 80000 });
+  assert.equal(gone.get('l3'), null, 'unknown once the held answer is old');
   core.setLiveApiBase('');
 });
 
@@ -296,6 +379,31 @@ await test('a late last bus is offered only when live shows it still coming', as
   assert.ok(late && late._live && late._lastBus, JSON.stringify(late && { live: late._live, last: late._lastBus }));
   core.setLiveApiBase('');
   assert.equal((await plan(21 * 60 + 10)).list.length, 0, 'live off: the timetable decides');
+});
+
+await test('each position knows how old it is, by the worker\'s clock', async () => {
+  core.setLiveApiBase('https://live.example');
+  // The worker read c9 30 s before it answered; this device's clock is an hour off.
+  const fetchImpl = async () => ({ ok: true, json: async () => ({ now: 5_000_000, hatlar: { c9: { at: 4_970_000, araclar: [{ id: 'a', yon: '0', lat: 40, lng: 26 }] } } }) });
+  const device = 1_000_000_000;
+  const list = (await core.fetchLiveLines(['c9'], { fetchImpl, now: device })).get('c9');
+  assert.equal(list[0].seenAt, device - 30000);
+  assert.equal(core.liveAgeSec(list, device + 15000), 45);
+  assert.equal(core.liveAgeSec([], device), null, 'no buses: no age');
+  const path = { slug: 'c9', direction: '0', busStopList: [{ stopId: 1, lat: 40, lng: 26 }, { stopId: 2, lat: 40.01, lng: 26 }], pointList: [{ lat: 40, lng: 26 }, { lat: 40.01, lng: 26 }] };
+  assert.equal(core.liveBusesOnPath(path, list)[0].seenAt, device - 30000, 'carried onto the bus');
+  // An older worker without `now`: taken as just read.
+  const old = async () => ({ ok: true, json: async () => ({ hatlar: { c1: { at: 1, araclar: [{ id: 'b', yon: '0', lat: 40, lng: 26 }] } } }) });
+  assert.equal((await core.fetchLiveLines(['c1'], { fetchImpl: old, now: device })).get('c1')[0].seenAt, device);
+  core.setLiveApiBase('');
+});
+
+await test('the worker says what time it is, so the app can age its answers', async () => {
+  const u = upstream({ c1: sample });
+  const batch = await (await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps)).json();
+  assert.ok(Number.isFinite(batch.now) && Number.isFinite(batch.hatlar.c1.at));
+  const one = await (await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps)).json();
+  assert.ok(Number.isFinite(one.now));
 });
 
 console.log('Live positions (worker + app): ' + passed + ' checks passed (offline).');

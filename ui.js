@@ -15,7 +15,7 @@ import {
   GUIDED_ARRIVE_M, GUIDED_BOARDED_M, MAP_BOUNDS, MAX_NEAR_STOPS, MAX_WAIT_MIN, MINS_PER_STOP,
   SETTINGS_DEFAULTS, STR, TAXI_TARIFF, TRANSFER_CROSS_ROAD_M,
   TRANSFER_ETA_TOLERANCE_MIN, TRANSFER_PENALTY_MIN, TRANSFER_WALK_MAX_M, VALHALLA_HOST,
-  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS,
+  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, liveAgeSec,
   liveEnabled, fetchLiveLines, liveBusesOnPath, liveApproaching, _liveMinsTo, lastBusRunning,
   _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
   _untilClock, _waitFromTimes, findSchedEntry, guidedStepMet, haversine, movedPast,
@@ -2648,6 +2648,8 @@ function busPopup(b, code, stops) {
   let html = '<b>'+esc(code||'')+'</b>';
   if (b.busLabel) html += ' · '+esc(b.busLabel);
   if (b.accessible) html += accIc();
+  const age = liveAgeSec([b]);
+  if (age != null && age * 1000 >= LIVE_STALE_MS) html += '<br><span class="bus-age">'+t('popupAge', { n: age })+'</span>';
   if (cur)  html += '<br><span class="tt-board">'+t('popupNow')+'</span> '+esc(cur.stopName);
   if (next) html += '<br><span class="tt-alight">'+t('popupNext')+'</span> '+esc(next.stopName);
   return html;
@@ -2665,7 +2667,9 @@ function drawBuses(buses, hex, code, stops, noClear) {
   if (!window._map) return;
   for (const b of buses || []) {
     if (!b.onRoute || !isFinite(b.lat) || !isFinite(b.lng)) continue;
-    busMarkers.push(L.marker([b.lat, b.lng], { icon: mkBusIcon(hex, busHeading(b, stops), b.busLabel || ''), zIndexOffset: 2000 })
+    // A position kept through an upstream hiccup is drawn faded.
+    const stale = (liveAgeSec([b]) ?? 0) * 1000 >= LIVE_STALE_MS;
+    busMarkers.push(L.marker([b.lat, b.lng], { icon: mkBusIcon(hex, busHeading(b, stops), b.busLabel || ''), zIndexOffset: 2000, opacity: stale ? 0.45 : 1 })
       .bindPopup(busPopup(b, code, stops)).addTo(window._map));
   }
 }
@@ -2740,6 +2744,18 @@ async function trackRoute(code, dir) {
   rb.disabled = false;
   if (window._map) window._map.invalidateSize();
   await selectTrackPath(trackedPathIdx);
+  // Opened without a direction (the timetable's Live button): if this one has
+  // no bus on it and another does, show that one. The answer is cached, so
+  // this costs no request; a direction the user picked meanwhile wins.
+  if (dir == null && trackedPaths.length > 1) {
+    const gen = _trackGen;
+    const lists = await liveFor(trackedPaths.map(pe => pe.path));
+    const busy = l => (l || []).some(b => b.onRoute);
+    if (gen === _trackGen && !busy(lists[trackedPathIdx])) {
+      const i = lists.findIndex(busy);
+      if (i >= 0) await selectTrackPath(i);
+    }
+  }
   trackTimer = setInterval(() => {
     if (!document.hidden && document.getElementById('scr-planner')?.classList.contains('active')) selectTrackPath(trackedPathIdx, true);
   }, LIVE_REFRESH_MS);
@@ -2798,7 +2814,10 @@ async function selectTrackPath(idx, refreshOnly = false) {
   drawBuses(buses || [], hex, pe.path.displayRouteCode, pe.path.busStopList);
   renderTrackBuses(buses, pe, hex);
   const el = document.getElementById('track-refresh');
-  if (el) el.textContent = buses ? t('updatedJustNow', { time: new Date().toLocaleTimeString(lang() === 'en' ? 'en-GB' : 'tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) }) : '';
+  const age = liveAgeSec(buses);
+  if (el) el.textContent = !buses ? ''
+    : age != null && age * 1000 >= LIVE_STALE_MS ? t('liveAgeNote', { n: age })
+    : t('updatedJustNow', { time: new Date().toLocaleTimeString(lang() === 'en' ? 'en-GB' : 'tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
 }
 
 function renderTrackBuses(buses, pe, hex) {

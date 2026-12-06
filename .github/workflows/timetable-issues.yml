@@ -23,7 +23,7 @@ jobs:
     steps:
       - name: Download the failing run's report
         id: evidence
-                continue-on-error: true
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: timetable-diagnostics

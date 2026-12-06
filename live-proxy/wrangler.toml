@@ -2,6 +2,16 @@ name = "canakkale-hat-sefer-live"
 main = "worker.js"
 compatibility_date = "2025-06-01"
 
+# Served from a subdomain of the site's own zone: Cloudflare creates the DNS
+# record and certificate on deploy. There the edge cache works (it does not
+# on *.workers.dev), so everyone behind one Cloudflare location shares a
+# line's answer, and ad blockers that block *.workers.dev leave it alone.
+# One level under the zone, so the zone's free certificate covers it.
+# The *.workers.dev address keeps working too, for pages still running an
+# older copy of the app. (Top-level keys must come before the [tables].)
+routes = [{ pattern = "17hatsefer-live.kaangultekin.net", custom_domain = true }]
+workers_dev = true
+
 [vars]
 # Origins whose pages may use the worker. http://localhost:<port> is always
 # allowed, for local development. Requests from anywhere else get 403.
@@ -21,6 +31,14 @@ namespace_id = "17001"
   limit = 120
   period = 60
 
-# Serve it from a domain in your Cloudflare account so the 10 s edge cache
-# applies (on a *.workers.dev address it does not):
-# routes = [{ pattern = "live.example.com", custom_domain = true }]
+# Run near the municipality's server rather than near each visitor, when
+# Cloudflare measures that to be faster: from far-off locations its answers
+# take seconds. Cloudflare decides, and needs some traffic to decide.
+[placement]
+mode = "smart"
+
+# Workers Logs: errors (console.error), requests and timings in the
+# dashboard (Workers & Pages → this worker → Logs), or live with
+# `npx wrangler tail`.
+[observability]
+enabled = true

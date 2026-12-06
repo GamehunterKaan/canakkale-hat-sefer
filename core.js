@@ -202,7 +202,7 @@ export const STR = {
     activeOnRoute: 'Güzergahta Aktif Otobüsler', stopsLeft: '{n} durak kaldı', busAwayDetail: '{plate} · {n} durak uzakta',
     popupNow: 'Son durak:', popupNext: 'Sıradaki:', popupAccessible: 'Engelli erişimli',
     routeNotFound: '{code} hattı bulunamadı.', dirN: 'Yön {n}', busesLoading: 'Otobüsler yükleniyor…',
-    updatedJustNow: 'Güncellendi: {time} · 15 sn’de bir yenilenir', noActiveBuses: 'Şu an bu yönde aktif otobüs yok.',
+    updatedJustNow: 'Güncellendi: {time} · 15 sn’de bir yenilenir', liveAgeNote: 'Konumlar {n} sn önce alındı · 15 sn’de bir yenilenir', popupAge: '{n} sn önceki konum', noActiveBuses: 'Şu an bu yönde aktif otobüs yok.',
     liveFailed: 'Canlı konumlar alınamadı. Tekrar denenecek.', locUnknown: 'Güzergah dışında', busWord: 'Otobüs',
     routeDataLoading: 'Hat verileri yükleniyor…', routeDataFailed: 'Hat verileri yüklenemedi.',
     atStopShort: 'Durakta', liveBtn: 'Canlı', canli: 'Canlı', trackBack: 'Geri',
@@ -375,7 +375,7 @@ export const STR = {
     activeOnRoute: 'Active Buses on the Route', stopsLeft: '{n} stops left', busAwayDetail: '{plate} · {n} stops away',
     popupNow: 'Last stop:', popupNext: 'Next:', popupAccessible: 'Wheelchair accessible',
     routeNotFound: 'Line {code} not found.', dirN: 'Dir {n}', busesLoading: 'Loading buses…',
-    updatedJustNow: 'Updated: {time} · refreshes every 15 s', noActiveBuses: 'No active buses in this direction right now.',
+    updatedJustNow: 'Updated: {time} · refreshes every 15 s', liveAgeNote: 'Positions from {n} s ago · refreshes every 15 s', popupAge: 'Position from {n} s ago', noActiveBuses: 'No active buses in this direction right now.',
     liveFailed: 'Could not load live positions. Will retry.', locUnknown: 'Off the route', busWord: 'Bus',
     routeDataLoading: 'Loading line data…', routeDataFailed: 'Could not load line data.',
     atStopShort: 'At the stop', liveBtn: 'Live', canli: 'Live', trackBack: 'Back',
@@ -966,9 +966,17 @@ export const lastBusRunning = (onRoad, buses) => (buses ? buses.length > 0 : onR
 // unknown), engelli, isaretli }. It sends no CORS headers, so the browser
 // reads it through the live-proxy/ Cloudflare Worker at LIVE_API_BASE. Empty
 // = live tracking off: every caller then falls back to the timetable.
-export const LIVE_API_BASE = 'https://canakkale-hat-sefer-live.17bus-notify.workers.dev';
+export const LIVE_API_BASE = 'https://17hatsefer-live.kaangultekin.net';
 export const LIVE_REFRESH_MS = 15000;
-const LIVE_TIMEOUT_MS = 5000;
+// Positions older than this are shown as such (faded, with their age): a
+// line's last answer is kept through upstream hiccups, by the worker and here.
+export const LIVE_STALE_MS = 40000;
+// Seconds since the oldest of these buses' positions was read; null = unknown.
+export function liveAgeSec(buses, now = Date.now()) {
+  const seen = (buses || []).map(b => b.seenAt).filter(Number.isFinite);
+  return seen.length ? Math.max(0, Math.round((now - Math.min(...seen)) / 1000)) : null;
+}
+const LIVE_TIMEOUT_MS = 12000;    // a cold line may take the worker two upstream tries (2 × 5 s)
 const LIVE_BATCH = 20;
 const LIVE_OFF_ROUTE_M = 150;    // farther than this from its direction's shape = not on the route
 const LIVE_AT_STOP_M = 40;       // within this of a stop along the shape = at it
@@ -976,15 +984,19 @@ const LIVE_TERMINAL_M = 60;      // this close past the first stop = still at th
 
 let _liveBase = LIVE_API_BASE.replace(/\/+$/, '');
 export const liveEnabled = () => !!_liveBase;
-export const setLiveApiBase = base => { _liveBase = (base || '').replace(/\/+$/, ''); _liveCache.clear(); };
+export const setLiveApiBase = base => { _liveBase = (base || '').replace(/\/+$/, ''); _liveCache.clear(); _liveLastGood.clear(); };
 
 const _liveCache = new Map();    // slug → { at, promise → araclar[] | null }
+const _liveLastGood = new Map(); // slug → { at, list }: the line's last real answer
+const LIVE_HOLD_MS = 45000;      // a failed refresh shows that answer while it is this young
 
 // The vehicles of several lines, batched through the worker: Map(slug →
 // vehicles[] | null). null = unknown (live off, offline, the line failed) —
 // never throws, so every caller degrades to the timetable. Answers younger
 // than maxAgeMs are reused, failures included, so a dead worker is not
-// asked again on every paint.
+// asked again on every paint. The municipality now and then drops a request:
+// a line that answered within LIVE_HOLD_MS keeps that answer through it
+// rather than flashing "could not load".
 export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxAgeMs = 8000, now = Date.now() } = {}) {
   const want = [...new Set(slugs.filter(Boolean))];
   if (!_liveBase) return new Map(want.map(s => [s, null]));
@@ -995,10 +1007,24 @@ export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxA
       const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), LIVE_TIMEOUT_MS);
       try {
         const r = await fetchImpl(_liveBase + '/api/araclar?hatlar=' + chunk.map(encodeURIComponent).join(','), { signal: ctrl.signal, cache: 'no-store' });
-        return r.ok ? (await r.json())?.hatlar || null : null;
+        if (!r.ok) return null;
+        const body = await r.json();
+        // Stamp each answer with when its positions were read, on this
+        // device's clock: the worker says how old they are (its `now` - `at`).
+        for (const v of Object.values(body?.hatlar || {}))
+          if (v && Number.isFinite(v.at)) v.seenAt = now - Math.max(0, (Number.isFinite(body.now) ? body.now : v.at) - v.at);
+        return body?.hatlar || null;
       } catch { return null; } finally { clearTimeout(timer); }
     })();
-    for (const s of chunk) _liveCache.set(s, { at: now, promise: batch.then(h => Array.isArray(h?.[s]?.araclar) ? h[s].araclar : null) });
+    for (const s of chunk) _liveCache.set(s, { at: now, promise: batch.then(h => {
+      if (Array.isArray(h?.[s]?.araclar)) {
+        const seenAt = h[s].seenAt ?? now, list = h[s].araclar.map(v => ({ ...v, seenAt }));
+        _liveLastGood.set(s, { at: now, list });
+        return list;
+      }
+      const held = _liveLastGood.get(s);
+      return held && now - held.at < LIVE_HOLD_MS ? held.list : null;
+    }) });
   }
   const lists = await Promise.all(want.map(s => _liveCache.get(s).promise));
   return new Map(want.map((s, i) => [s, lists[i]]));
@@ -1072,6 +1098,7 @@ export function liveBusesOnPath(path, vehicles) {
       id: String(v.id ?? ''), busLabel: String(v.id ?? ''), lat: +v.lat, lng: +v.lng, heading,
       accessible: !!v.engelli, stopId: onRoute ? stops[idx].stopId : null, stopIdx: onRoute ? idx : -1,
       frac, atStop: onRoute && atStop, atTerminal: onRoute && idx === 0 && along <= A[0] + LIVE_TERMINAL_M, onRoute,
+      seenAt: Number.isFinite(v.seenAt) ? v.seenAt : null,
     };
   });
 }

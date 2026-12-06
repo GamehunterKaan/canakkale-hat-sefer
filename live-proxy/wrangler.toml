@@ -1,0 +1,12 @@
+name = "canakkale-hat-sefer-live"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+
+[vars]
+# Origins whose pages may read the answers. http://localhost:<port> is always
+# allowed, for local development.
+ALLOWED_ORIGINS = "https://17hatsefer.kaangultekin.net"
+
+# Serve it from a domain in your Cloudflare account so the 10 s edge cache
+# applies (on a *.workers.dev address every request goes upstream):
+# routes = [{ pattern = "live.example.com", custom_domain = true }]

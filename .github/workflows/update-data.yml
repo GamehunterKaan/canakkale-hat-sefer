@@ -27,24 +27,20 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install dependencies
-        run: npm ci
-        working-directory: scripts
+      - name: Validate builder logic (self-test)
+        run: node scripts/fetch-transit.mjs --self-test
 
-      - name: Validate parser logic (self-test)
-        run: node scripts/fetch-schedule.mjs --self-test
-
-      - name: Fetch schedule data (PDFs → JSON)
+      - name: Fetch lines, stops and timetables (ulasim.canakkale.bel.tr → JSON)
         id: schedules
         continue-on-error: true
-        run: node scripts/fetch-schedule.mjs
+        run: node scripts/fetch-transit.mjs
 
       - name: Preserve failing timetable evidence
         if: steps.schedules.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: timetable-diagnostics
-          path: tmp/schedule-parser/last-refresh/
+          path: tmp/transit-refresh/
           retention-days: 7
 
       - name: Commit updated data
@@ -55,7 +51,7 @@ jobs:
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/schedule.json data/schedule-status.json
+          git add data/schedule.json data/schedule-status.json data/stops.json
           if ! git diff --staged --quiet; then
             git commit -m "chore: update transit data $(date -u '+%Y-%m-%d')"
             git pull --rebase origin "$GITHUB_REF_NAME"

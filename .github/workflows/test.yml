@@ -22,12 +22,13 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install pinned parser dependencies
-        run: npm ci
-        working-directory: scripts
+      - name: Transit data builder and refresh regression tests (offline)
+        run: node scripts/fetch-transit.mjs --self-test
 
-      - name: PDF parser and refresh regression tests (offline)
-        run: node scripts/fetch-schedule.mjs --self-test
+      # The live-position proxy (live-proxy/worker.js) and the app's use of it:
+      # placing buses on a route and the planner's live pass. Offline.
+      - name: Live bus positions (offline)
+        run: node test/live-test.mjs
 
       # Importing core.js under bare node IS the headless proof: node has no
       # document/window/localStorage/L, so a browser dependency creeping into

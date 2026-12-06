@@ -1,7 +1,7 @@
 // Service worker — offline caching for app shell, JSON data, tiles.
 // Bump VERSION to invalidate every cache on the next activate.
 
-const VERSION     = 'v5';
+const VERSION     = 'v6';
 const SHELL_CACHE = `bm-shell-${VERSION}`;
 const DATA_CACHE  = `bm-data-${VERSION}`;
 const TILE_CACHE  = `bm-tiles-${VERSION}`;
@@ -155,5 +155,5 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Everything else (geocoder, walking routes) → passthrough (no cache)
+  // Everything else (live bus positions, geocoder, walking routes) → passthrough (no cache)
 });

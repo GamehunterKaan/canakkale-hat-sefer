@@ -211,8 +211,8 @@ function testScheduleHelpers() {
   const keys = Object.keys(dayData);
   const schedBases    = new Set(keys.filter(k => !/EKSPRES/i.test(k)).map(baseOf));
   const expressBases  = new Set(keys.filter(k =>  /EKSPRES/i.test(k)).map(baseOf));
-  // kentkart's express suffixes: "11K-E", "Ç3EKS", "ÇT3E".
-  const expressBase = code => schedCodeNorm(code).match(/^(.+?)(?:-E|EKS|(?<=\d)E)$/)?.[1] ?? null;
+  // Express spellings: the site's "Ç3 Ekspres", and the old "11K-E", "Ç3EKS", "ÇT3E".
+  const expressBase = code => schedCodeNorm(code).match(/^(.+?)(?:\s*EKSPRES|-E|EKS|(?<=\d)E)$/)?.[1] ?? null;
   // A path is COVERABLE when the PDF ships a block for its code — for an express
   // variant, an EKSPRES block for its base code (11K-E ↔ "Ç11K EKSPRES").
   const coverable = code => {
@@ -275,7 +275,7 @@ function testScheduleHelpers() {
   // by their DEPARTURE terminal, so a path's block is the one whose label matches
   // where it STARTS — and kk's dirN is NOT always the PDF's dirN (Ç7 inverts,
   // which is exactly what the endpoint scoring exists to get right).
-  const normStr = s => (s || '').toUpperCase().replace(/[^A-ZÇĞIİÖŞÜ0-9]/g, '');
+  const normStr = s => (s || '').toLocaleUpperCase('tr').replace(/[^A-ZÇĞIİÖŞÜ0-9]/g, '');
   const blockLabelFor = (code, startsAt, routeMap = dayData) => {
     const pe = pathCache.find(pe => pe.path.displayRouteCode === code
       && normStr((pe.path.busStopList || [])[0]?.stopName).startsWith(startsAt));

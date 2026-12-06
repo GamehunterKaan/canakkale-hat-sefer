@@ -195,7 +195,7 @@
     .sd-cta:active, .guide-gps:active, .guided-start-btn:active, .g-btn:active, .ob-btn:active { transform: scale(.985); }
     /* Secondary — neutral bordered. */
     .ns-view-btn, .msc-btn, .settings-action, .settings-link, .ss-empty .ss-action, .g-btn.back,
-    .ob-btn.sched, .ph-btn, .track-dir-btn, .slider-reset, .sched-pdf-btn, .icon-btn, #bm-toggle-btn {
+    .ob-btn.sched, .ph-btn, .track-dir-btn, .slider-reset, .icon-btn, #bm-toggle-btn {
       display: inline-flex; align-items: center; justify-content: center; gap: 7px;
       background: var(--surface-2); color: var(--text); border: 1px solid var(--line-2);
       border-radius: var(--r); font-weight: 650; text-decoration: none;
@@ -203,7 +203,7 @@
     }
     .ns-view-btn:hover, .msc-btn:hover, .settings-action:hover, .settings-link:hover, .ss-empty .ss-action:hover,
     .g-btn.back:hover, .ob-btn.sched:hover, .ph-btn:hover, .track-dir-btn:hover, .slider-reset:hover,
-    .sched-pdf-btn:hover, .icon-btn:hover, #bm-toggle-btn:hover { background: var(--surface-3); border-color: var(--text-4); }
+    .icon-btn:hover, #bm-toggle-btn:hover { background: var(--surface-3); border-color: var(--text-4); }
     /* Text — navigation back links and inline actions. */
     .trip-back, .track-back, .sd-back, .settings-back, .bm-add-btn, .bm-save-btn {
       display: inline-flex; align-items: center; gap: 5px;
@@ -413,18 +413,11 @@
     .sched-content.visible { display: block; }
     .sched-content > * { max-width: 760px; margin-left: auto; margin-right: auto; }
     .sched-content > p { color: var(--text-3); padding: 20px 16px; font-size: var(--fs); line-height: 1.55; }
-    .sched-pdf-btn { display: flex; width: calc(100% - 28px); margin-bottom: 12px; padding: 9px 12px; font-size: var(--fs-sm); color: var(--text-2); }
-    @media (min-width: 790px) { .sched-pdf-btn { width: 100%; } }
-    .sched-pdf-btn::before {
-      content: ''; width: 16px; height: 16px; flex-shrink: 0; background: currentColor;
-      -webkit-mask: var(--mask-file) center / contain no-repeat; mask: var(--mask-file) center / contain no-repeat;
-    }
-    :root { --mask-file: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z'/%3E%3Cpath d='M14 2v4a2 2 0 0 0 2 2h4M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E"); }
     .route-card { border-bottom: 1px solid var(--line); background: transparent; transition: background .15s; }
-    .sched-pdf-btn + .route-card, .sched-content > .route-card:first-child { border-top: 1px solid var(--line); }
+    .sched-content > .route-card:first-child { border-top: 1px solid var(--line); }
     @media (min-width: 790px) {
       .route-card { border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
-      .sched-pdf-btn + .route-card, .sched-content > .route-card:first-child { border-radius: var(--r-lg) var(--r-lg) 0 0; }
+      .sched-content > .route-card:first-child { border-radius: var(--r-lg) var(--r-lg) 0 0; }
       .route-card:last-child { border-radius: 0 0 var(--r-lg) var(--r-lg); }
     }
     .route-card.open { background: var(--surface-2); }
@@ -453,9 +446,6 @@
     .time-chip.active-bus { color: #fff; background: var(--go); }
     .time-chip .chip-tag { display: block; font-size: var(--fs-2xs); font-weight: 600; opacity: .75; max-width: 100%;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
-    .sched-line-links { padding: 12px 0 0; margin-top: 12px; border-top: 1px solid var(--line); }
-    .sched-line-pdf { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); font-weight: 700; color: var(--accent-text); text-decoration: none; }
-    .sched-line-pdf:hover { text-decoration: underline; }
     .sched-override-note { font-size: var(--fs-sm); color: var(--warn-text); background: var(--warn-soft); padding: 8px 10px; border-radius: var(--r-sm); margin: 12px 0 2px; line-height: 1.45; }
     .sched-override-note a { color: inherit; font-weight: 700; }
 

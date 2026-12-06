@@ -325,14 +325,13 @@ try {
     assert.ok(c960.includes('background:#' + color), 'line colour');
     assert.ok(c960.includes('>Ç960</span>'), 'line code');
     assert.ok(c960.includes(`trackRoute('Ç960')`), 'live tracker button');
-    assert.ok(c960.includes('class="sched-line-pdf" href="' + printUrl('c960', 'hafta_ici') + '"'), 'printable timetable');
+    assert.ok(!c960.includes('cizelge'), 'no link to the printable timetable');
     // Day-of-week timetables are not tabs: on Friday they are merged into the
-    // weekday tab, where their lines say so and link to them.
+    // weekday tab, where their lines say so.
     const tabs = () => elements.get('schedTabs').children.map(b => b.dataset.sid);
     assert.deepEqual(tabs(), ['weekday', 'weekend']);
     const fridayCode = Object.keys(friday.routes)[0];
     const fridayCard = cards().find(c => c.dataset.code === fridayCode).innerHTML;
-    assert.ok(fridayCard.includes(printUrl(friday.routes[fridayCode].slug, 'cuma')), fridayCode);
     assert.ok(fridayCard.includes('Bugün Cuma sefer saatleri geçerli.'), fridayCard);
     assert.ok(!c960.includes('sched-override-note'), 'lines without a Friday timetable have no note');
     // Thursday: the weekday times, and a link to the Friday ones.
@@ -342,7 +341,6 @@ try {
     const thursdayCard = cards().find(c => c.dataset.code === fridayCode).innerHTML;
     assert.ok(thursdayCard.includes('Cuma günleri farklı saatlerle çalışır.'), thursdayCard);
     assert.ok(thursdayCard.includes('href="' + printUrl(friday.routes[fridayCode].slug, 'cuma') + '"'));
-    assert.ok(thursdayCard.includes('href="' + printUrl(friday.routes[fridayCode].slug, 'hafta_ici') + '"'));
     // Every line gets its tracker button, even before the route data has loaded.
     context.getPathCache = () => [];
     vm.runInContext('renderSchedule()', context);

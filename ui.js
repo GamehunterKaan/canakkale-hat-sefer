@@ -111,7 +111,7 @@ function switchSchedTab(sid) {
 
 
 // ══════════════════════════════════════════════════════════════
-// PDF FETCHING & PARSING
+// SCHEDULE DATA
 // ══════════════════════════════════════════════════════════════
 
 // ── Cache & load ──────────────────────────────────────────────────────────────
@@ -183,7 +183,7 @@ function renderScheduleHealth() {
     link.href = source.url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = source.label || 'PDF';
+    link.textContent = source.label || source.url;
     element.appendChild(link);
   }
 }
@@ -318,14 +318,6 @@ function renderSchedule() {
       message.textContent = t('schedUnavailable');
       panel.appendChild(message);
     } else renderRouteCards(s.routes || {}, panel.id, isActive, overrideNotes(s, overrides));
-
-    // renderRouteCards owns the panel's innerHTML, so the PDF link goes in
-    // afterwards, pinned above the cards.
-    const seen = new Set();
-    for (const source of [{ url:s.url }, ...(s.appliedOverrides || [])].filter(x => !seen.has(x.url) && seen.add(x.url)).reverse()) {
-      const pdfLink = schedPdfLink(source.url, source.label);
-      if (pdfLink) panel.insertBefore(pdfLink, panel.firstChild);
-    }
   }
   // Only an upcoming timetable is published for today's week part: say so
   // rather than show another day's timetable as today's.
@@ -354,26 +346,6 @@ function overrideNotes(tab, overrides) {
       notes[code] ||= { label: schedDayLabel(o.label || o.id), url: route.url, applied };
   }
   return notes;
-}
-
-// "Open PDF" button linking to the municipality timetable this tab was parsed
-// from (schedule.json carries the source URL per schedule). Built with DOM APIs
-// rather than an innerHTML string because the URL is remote data; the scheme
-// check keeps a tampered feed from smuggling in javascript:/data: links.
-// Returns null when the schedule has no usable URL, so older cached payloads
-// (pre-`url`) simply render without the button.
-function schedPdfLink(url, label) {
-  if (!/^https?:\/\//i.test(url || '')) return null;
-  const a = document.createElement('a');
-  a.className = 'sched-pdf-btn';
-  a.href      = url;
-  a.target    = '_blank';
-  a.rel       = 'noopener noreferrer';
-  a.title     = t('schedOpenPdfTitle');
-  const caption = document.createElement('span');
-  caption.textContent = t('schedOpenPdf') + (label ? ' · ' + schedDayLabel(label) : '');
-  a.appendChild(caption);
-  return a;
 }
 
 // A departure's chips, one per bus that leaves at that time. A trip that starts
@@ -464,9 +436,6 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
     const liveBtn = liveEnabled() && (entry.slug || getPathCache().some(pe => pe.path.displayRouteCode === displayCode))
       ? '<button class="sched-track-btn" onclick="event.stopPropagation();trackRoute(\'' + esc(displayCode) + '\')">'
         + t('canli') + '</button>' : '';
-    // The municipality's printable timetable for this line and day.
-    const pdfBtn = /^https?:\/\//i.test(entry.url || '')
-      ? '<a class="sched-line-pdf" href="' + esc(entry.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t('schedOpenPdfTitle')) + '">' + ic('file') + esc(t('schedOpenPdf')) + ic('external', 'sm') + '</a>' : '';
     // A day-of-week timetable for this line: in force today, or a link to it.
     const note = notes[entry.code || code];
     const noteHtml = !note ? '' : note.applied
@@ -489,7 +458,7 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
           '<span class="rc-chevron">' + ic('chevron-down') + '</span>' +
         '</div>' +
       '</div>' +
-      '<div class="route-card-body">' + noteHtml + body + (pdfBtn ? '<div class="sched-line-links">' + pdfBtn + '</div>' : '') + '</div>';
+      '<div class="route-card-body">' + noteHtml + body + '</div>';
     cont.appendChild(card);
     shown++;
   }

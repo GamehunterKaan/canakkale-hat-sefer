@@ -33,7 +33,7 @@ const context = vm.createContext({
     getElementById: () => ({ classList: { add() {} } }),
     querySelectorAll: () => [],
   },
-  _schedFrame: n => n, _schedNow: () => 19 * 60, _syncPlanModeButtons() {},
+  _schedFrame: n => n, _schedNow: () => 19 * 60, _syncPlanModeButtons() {}, setClockLabel() {},
   applyPoint(lat, lng, which) { context[which === 'origin' ? 'originClick' : 'destClick'] = { lat, lng }; },
   showScreen() {}, _walkDistGet() {}, _walkDistSet() {},
   _walkDistances: async (_point, stops) => new Map([...stops.keys()].map(id => [id, 100])),

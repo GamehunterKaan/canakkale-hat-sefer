@@ -1,4 +1,4 @@
-// Çanakkale Hat & Sefer — browser/UI layer.
+// 17HatSefer — browser/UI layer.
 //
 // Everything DOM-, Leaflet-, localStorage- and navigator-bound lives here. The
 // headless logic (planning, schedules, guided steps, taxi, i18n) lives in
@@ -26,6 +26,10 @@ import {
   getActiveRoutes, getActiveSchedule, planTrips,
   getSchedule, setSchedule, getPathCache, setPathCache,
 } from './core.js';
+
+// Inline SVG icon from the sprite in index.html (<symbol id="i-NAME">).
+const ic = (name, cls) => '<svg class="ic' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#i-' + name + '"/></svg>';
+const accIc = () => ' <span class="acc-ic" title="' + t('popupAccessible') + '">' + ic('accessible') + '</span>';
 
 const CACHE_KEY = 'canakkale_bus_v7';
 const STATUS_CACHE_KEY = 'canakkale_schedule_status_v1';
@@ -107,7 +111,7 @@ function switchSchedTab(sid) {
 
 
 // ══════════════════════════════════════════════════════════════
-// PDF FETCHING & PARSING
+// SCHEDULE DATA
 // ══════════════════════════════════════════════════════════════
 
 // ── Cache & load ──────────────────────────────────────────────────────────────
@@ -179,7 +183,7 @@ function renderScheduleHealth() {
     link.href = source.url;
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
-    link.textContent = source.label || 'PDF';
+    link.textContent = source.label || source.url;
     element.appendChild(link);
   }
 }
@@ -263,10 +267,10 @@ async function refreshScheduleInBackground(shownFetchedAt) {
 
 function setSchedProgress(pct, msg, isError) {
   document.getElementById('schedProgressBar').style.width = pct + '%';
-  document.getElementById('schedProgressBar').style.background = isError ? '#ef4444' : '';
+  document.getElementById('schedProgressBar').style.background = isError ? 'var(--danger)' : '';
   const msgEl = document.getElementById('schedMsg');
   msgEl.textContent = msg;
-  msgEl.style.color = isError ? '#ef4444' : '';
+  msgEl.style.color = isError ? 'var(--danger)' : '';
 }
 
 // ── Render schedule ───────────────────────────────────────────────────────────
@@ -314,14 +318,6 @@ function renderSchedule() {
       message.textContent = t('schedUnavailable');
       panel.appendChild(message);
     } else renderRouteCards(s.routes || {}, panel.id, isActive, overrideNotes(s, overrides));
-
-    // renderRouteCards owns the panel's innerHTML, so the PDF link goes in
-    // afterwards, pinned above the cards.
-    const seen = new Set();
-    for (const source of [{ url:s.url }, ...(s.appliedOverrides || [])].filter(x => !seen.has(x.url) && seen.add(x.url)).reverse()) {
-      const pdfLink = schedPdfLink(source.url, source.label);
-      if (pdfLink) panel.insertBefore(pdfLink, panel.firstChild);
-    }
   }
   // Only an upcoming timetable is published for today's week part: say so
   // rather than show another day's timetable as today's.
@@ -350,26 +346,6 @@ function overrideNotes(tab, overrides) {
       notes[code] ||= { label: schedDayLabel(o.label || o.id), url: route.url, applied };
   }
   return notes;
-}
-
-// "Open PDF" button linking to the municipality timetable this tab was parsed
-// from (schedule.json carries the source URL per schedule). Built with DOM APIs
-// rather than an innerHTML string because the URL is remote data; the scheme
-// check keeps a tampered feed from smuggling in javascript:/data: links.
-// Returns null when the schedule has no usable URL, so older cached payloads
-// (pre-`url`) simply render without the button.
-function schedPdfLink(url, label) {
-  if (!/^https?:\/\//i.test(url || '')) return null;
-  const a = document.createElement('a');
-  a.className = 'sched-pdf-btn';
-  a.href      = url;
-  a.target    = '_blank';
-  a.rel       = 'noopener noreferrer';
-  a.title     = t('schedOpenPdfTitle');
-  const caption = document.createElement('span');
-  caption.textContent = t('schedOpenPdf') + (label ? ' · ' + schedDayLabel(label) : '');
-  a.appendChild(caption);
-  return a;
 }
 
 // A departure's chips, one per bus that leaves at that time. A trip that starts
@@ -418,13 +394,13 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
     let body = '';
     // Direction 0
     if (d0.length) {
-      const lbl = dir0.label ? esc(dir0.label) + ' →' : t('dirOut');
+      const lbl = ic('arrow-right', 'sm') + (dir0.label ? esc(dir0.label) : t('dirOut'));
       body += '<div class="dir-section" data-dir="dir0"><div class="dir-lbl">' + lbl + '</div>'
         + '<div class="times-grid">' + d0.map(time => timeChip(time, dir0, end0)).join('') + '</div></div>';
     }
     // Direction 1
     if (d1.length) {
-      const lbl = dir1.label ? esc(dir1.label) + ' →' : t('dirIn');
+      const lbl = ic('arrow-right', 'sm') + (dir1.label ? esc(dir1.label) : t('dirIn'));
       body += '<div class="dir-section" data-dir="dir1"><div class="dir-lbl">' + lbl + '</div>'
         + '<div class="times-grid">' + d1.map(time => timeChip(time, dir1, end1)).join('') + '</div></div>';
     }
@@ -459,10 +435,7 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
     // depend on the planner having loaded it yet.)
     const liveBtn = liveEnabled() && (entry.slug || getPathCache().some(pe => pe.path.displayRouteCode === displayCode))
       ? '<button class="sched-track-btn" onclick="event.stopPropagation();trackRoute(\'' + esc(displayCode) + '\')">'
-        + '<span style="font-size:.8rem;line-height:1">🚌</span>' + t('canli') + '</button>' : '';
-    // The municipality's printable timetable for this line and day.
-    const pdfBtn = /^https?:\/\//i.test(entry.url || '')
-      ? '<a class="sched-line-pdf" href="' + esc(entry.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t('schedOpenPdfTitle')) + '">📄 ' + esc(t('schedOpenPdf')) + '</a>' : '';
+        + t('canli') + '</button>' : '';
     // A day-of-week timetable for this line: in force today, or a link to it.
     const note = notes[entry.code || code];
     const noteHtml = !note ? '' : note.applied
@@ -475,23 +448,23 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
     card.dataset.code = code;
     card.innerHTML =
       '<div class="route-card-header" onclick="this.parentElement.classList.toggle(\'open\')">' +
-        '<div style="display:flex;align-items:center;gap:7px;flex:1;min-width:0">' +
+        '<div class="rc-title">' +
           '<span class="sched-badge" style="background:#' + hexColor + ';color:' + textColor + '">' + esc(displayCode) + '</span>' +
-          '<span class="rc-name" style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + displayName + '</span>' +
+          '<span class="rc-name">' + displayName + '</span>' +
         '</div>' +
-        '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:6px">' +
+        '<div class="rc-side">' +
           '<span class="rc-meta">' + metaText + '</span>' +
           liveBtn +
-          '<span class="rc-chevron">▼</span>' +
+          '<span class="rc-chevron">' + ic('chevron-down') + '</span>' +
         '</div>' +
       '</div>' +
-      '<div class="route-card-body">' + noteHtml + body + (pdfBtn ? '<div class="sched-line-links">' + pdfBtn + '</div>' : '') + '</div>';
+      '<div class="route-card-body">' + noteHtml + body + '</div>';
     cont.appendChild(card);
     shown++;
   }
 
   if (!shown)
-    cont.innerHTML = '<p style="color:#4a5568;padding:20px;font-size:.85rem">' +
+    cont.innerHTML = '<p>' +
       (isToday ? t('schedNoneTodayLong') : t('schedNoneForDay')) + '</p>';
 }
 
@@ -639,6 +612,7 @@ function applyStaticI18n() {
   document.querySelectorAll('[data-i18n-html]').forEach(el => { el.innerHTML = t(el.dataset.i18nHtml); });
   document.querySelectorAll('[data-i18n-title]').forEach(el => { el.title = t(el.dataset.i18nTitle); });
   document.querySelectorAll('[data-i18n-ph]').forEach(el => { el.placeholder = t(el.dataset.i18nPh); });
+  setClockLabel(_clockText);
   document.documentElement.lang = lang();
   document.querySelectorAll('[data-lang-opt]').forEach(b => b.classList.toggle('active', b.dataset.langOpt === lang()));
 }
@@ -661,6 +635,15 @@ function setLang(l) {
 }
 
 let planOffset = 0; // minutes into the future to plan for
+
+// The planner's time button: what the plan is for ("Now", "+30 min", "Arrive 18:30").
+// null = planning for now; kept as state so a language switch can redraw it.
+let _clockText = null;
+function setClockLabel(text) {
+  _clockText = text || null;
+  const btn = document.getElementById('btnPlanTime');
+  if (btn) btn.innerHTML = ic('clock') + '<span>' + esc(_clockText || t('tNow')) + '</span>' + ic('chevron-down', 'chev');
+}
 
 // Arrive-by mode: 'depart' plans forward from a time (planOffset); 'arrive'
 // plans backward so the trip lands by a deadline. The deadline lives in
@@ -801,8 +784,7 @@ async function _applyTripDeepLink() {
   document.querySelectorAll('.plan-time-btn[data-offset]').forEach(b => b.classList.remove('active'));
   document.getElementById('btn-custom-time')?.classList.add('active');
   _syncPlanModeButtons();
-  const clockBtn = document.getElementById('btnPlanTime');
-  if (clockBtn) clockBtn.innerHTML = '⏰ <span style="font-size:.6rem;font-weight:600;opacity:.8">' + (spec.m === 'arrive' ? '→' : '') + spec.t + '</span>';
+  setClockLabel((spec.m === 'arrive' ? t('tArrive') + ' ' : '') + spec.t);
 
   // 2. Place origin/dest through the normal path (markers, cards, recents) but
   //    keep applyPoint's "both set → findRoutes()" from racing the pinned trip.
@@ -953,10 +935,10 @@ function renderRecentDests() {
   if (valid.length !== recentDests.length) { recentDests = valid; saveRecentDests(); }
   if (!valid.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
   el.style.display = 'flex';
-  el.innerHTML = '<span class="chip-label">Son:</span>' + valid.map(r =>
+  el.innerHTML = '<span class="chip-label">' + ic('history', 'sm') + '</span>' + valid.map(r =>
     '<span class="chip" onclick="useRecentDest(\'' + r.stopId + '\')">' +
       '<span>' + esc(r.stopName) + '</span>' +
-      '<span class="chip-x" onclick="event.stopPropagation();removeRecentDest(\'' + r.stopId + '\')">✕</span>' +
+      '<span class="chip-x" onclick="event.stopPropagation();removeRecentDest(\'' + r.stopId + '\')">' + ic('x', 'sm') + '</span>' +
     '</span>'
   ).join('');
 }
@@ -976,6 +958,7 @@ function applyTheme(mode) {
     effective = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
   document.documentElement.setAttribute('data-theme', effective);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', effective === 'light' ? '#ffffff' : '#1a1f26');
   // Update active state on theme buttons
   document.querySelectorAll('.theme-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.themeOpt === mode);
@@ -1149,13 +1132,13 @@ function renderBookmarksBar() {
     return;
   }
   list.innerHTML = bookmarks.map((bm, i) =>
-    '<div class="bm-card" style="margin:2px 8px 2px">' +
-      '<span class="bm-icon">⭐</span>' +
+    '<div class="bm-card">' +
+      '<span class="bm-icon">' + ic('star', 'fill sm') + '</span>' +
       '<span class="bm-name" title="' + esc(bm.name) + '">' + esc(bm.name) + '</span>' +
       '<div class="bm-actions">' +
-        '<button class="bm-btn origin" onclick="useBookmark('+i+',\'origin\')" title="'+t('bmStart')+'">📍</button>' +
-        '<button class="bm-btn dest"   onclick="useBookmark('+i+',\'dest\')"   title="'+t('bmDest')+'">🏁</button>' +
-        '<button class="bm-btn del"    onclick="deleteBookmark('+i+')"         title="'+t('bmDelete')+'">✕</button>' +
+        '<button class="bm-btn origin" onclick="useBookmark('+i+',\'origin\')" title="'+t('bmStart')+'">' + ic('pin', 'sm') + '</button>' +
+        '<button class="bm-btn dest"   onclick="useBookmark('+i+',\'dest\')"   title="'+t('bmDest')+'">' + ic('flag', 'sm') + '</button>' +
+        '<button class="bm-btn del"    onclick="deleteBookmark('+i+')"         title="'+t('bmDelete')+'">' + ic('trash', 'sm') + '</button>' +
       '</div>' +
     '</div>'
   ).join('');
@@ -1212,7 +1195,7 @@ function _stopItemHtml(stopId, stopName, distMeters) {
        +   '<button class="ss-fav' + (fav ? ' on' : '') + '" '
        +          'onclick="event.stopPropagation();toggleFavStop(\'' + stopId + '\')" '
        +          'title="' + (fav ? t('favRemove') : t('favAdd')) + '">'
-       +     (fav ? '★' : '☆')
+       +     ic('star')
        +   '</button>'
        + '</div>';
 }
@@ -1383,7 +1366,7 @@ function renderStopDetail() {
   if (!wrap) return;
   const stop = allStops.get(stopDetailId);
   if (!stop) {
-    wrap.innerHTML = '<button class="sd-back" onclick="closeStopDetail()">'+t('setBack')+'</button>'
+    wrap.innerHTML = '<button class="sd-back" onclick="closeStopDetail()">'+ic('chevron-left')+t('setBack')+'</button>'
                    + '<div class="ss-empty">'+t('stopNotFound')+'</div>';
     return;
   }
@@ -1426,7 +1409,7 @@ function renderStopDetail() {
     : '';
 
   wrap.innerHTML =
-    '<button class="sd-back" onclick="closeStopDetail()">'+t('setBack')+'</button>'
+    '<button class="sd-back" onclick="closeStopDetail()">'+ic('chevron-left')+t('setBack')+'</button>'
   + '<div class="sd-title-row">'
   +   '<div class="sd-title-text">'
   +     '<div class="sd-title">' + esc(stop.stopName) + '</div>'
@@ -1436,14 +1419,14 @@ function renderStopDetail() {
   +       distHtml
   +     '</div>'
   +   '</div>'
-  +   '<button class="ss-share" onclick="shareStop(\'' + stop.stopId + '\')" title="'+t('shareStopTitle')+'">🔗</button>'
+  +   '<button class="ss-share" onclick="shareStop(\'' + stop.stopId + '\')" title="'+t('shareStopTitle')+'">'+ic('share')+'</button>'
   +   '<button class="ss-fav' + (fav ? ' on' : '') + '" '
   +          'onclick="toggleFavStop(\'' + stop.stopId + '\')" '
   +          'title="' + (fav ? t('favRemove') : t('favAdd')) + '">'
-  +     (fav ? '★' : '☆')
+  +     ic('star')
   +   '</button>'
   + '</div>'
-  + '<button class="sd-cta" onclick="showStopOnPlanner(\'' + stop.stopId + '\')">'+t('showOnMapCta')+'</button>'
+  + '<button class="sd-cta" onclick="showStopOnPlanner(\'' + stop.stopId + '\')">'+ic('map')+t('showOnMapCta')+'</button>'
   + '<div class="sd-routes-title">'+t('routesHere')+'</div>'
   + routesHtml;
 
@@ -1574,8 +1557,8 @@ function saveLocationBookmark(which) {
   saveBookmarks();
   renderBookmarksBar();
   // Flash the save button to confirm
-  const btn = document.querySelector('#' + (which === 'origin' ? 'originCard' : 'destCard') + ' .bm-save-btn');
-  if (btn) { btn.textContent = t('savedBtn'); setTimeout(() => { btn.textContent = t('saveBtn'); }, 1500); }
+  const btn = document.querySelector('#' + (which === 'origin' ? 'originRow' : 'destRow') + ' .bm-save-btn');
+  if (btn) { btn.style.color = 'var(--warn)'; btn.title = t('savedBtn'); setTimeout(() => { btn.style.color = ''; btn.title = t('saveBtnTitle'); }, 1500); }
 }
 
 function deleteBookmark(idx) {
@@ -1592,7 +1575,7 @@ function useBookmark(idx, which) {
 
 const mkStopIcon = (color, size) => L.divIcon({
   className: '', iconSize: [size, size], iconAnchor: [size/2, size/2],
-  html: '<div style="width:'+size+'px;height:'+size+'px;border-radius:50%;background:'+color+';border:1.5px solid rgba(255,255,255,.2);box-shadow:0 1px 4px rgba(0,0,0,.5)"></div>'
+  html: '<div class="stop-mk" style="width:'+size+'px;height:'+size+'px;background:'+color+'"></div>'
 });
 const mkPinIcon = (color) => L.divIcon({
   className: '', iconSize: [28,38], iconAnchor: [14,38], popupAnchor: [0,-38],
@@ -1602,17 +1585,14 @@ const mkBusIcon = (hex, brg, label) => {
   // 30px bus circle anchored at the bus position; a heading arrow orbits it,
   // and an optional plate/label hangs below (outside the anchor box).
   const arrow = brg == null ? '' :
-    '<div style="position:absolute;inset:0;transform-origin:15px 29px;transform:rotate('+Number(brg).toFixed(0)+'deg);pointer-events:none">'+
-      '<div style="position:absolute;top:0;left:50%;margin-left:-7px;width:0;height:0;border:7px solid transparent;border-bottom-color:#'+hex+';filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))"></div>'+
-    '</div>';
-  const lbl = label ?
-    '<div style="position:absolute;top:42px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:1px 6px;border-radius:7px;background:#'+hex+';color:'+textOnHex(hex)+';border:1.5px solid rgba(255,255,255,.3);box-shadow:0 1px 4px rgba(0,0,0,.6);font:700 10px/1.2 system-ui;pointer-events:none">'+esc(label)+'</div>' : '';
+    '<div class="bus-mk-arrow" style="transform:rotate('+Number(brg).toFixed(0)+'deg)"></div>';
+  const lbl = label ? '<div class="bus-mk-label">'+esc(label)+'</div>' : '';
   return L.divIcon({
     className: '',
     iconSize: [30,44], iconAnchor: [15,29], popupAnchor: [0,-30],
     html:
-      '<div style="position:relative;width:30px;height:44px">'+arrow+
-        '<div style="position:absolute;top:14px;left:0;width:30px;height:30px;border-radius:50%;background:#'+hex+';border:2px solid rgba(255,255,255,.3);box-shadow:0 1px 5px rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font-size:14px">🚌</div>'+
+      '<div class="bus-mk" style="--mk:#'+hex+';--mk-fg:'+textOnHex(hex)+'">'+arrow+
+        '<div class="bus-mk-body">'+ic('bus')+'</div>'+
         lbl+
       '</div>'
   });
@@ -1991,8 +1971,8 @@ function resetPlanner() {
   document.getElementById('stopPanel').style.display = 'none';
   hidePanelHandle();
   document.getElementById('btnReset').disabled = true;
-  document.getElementById('btnReset').style.color = '#4a5568';
   document.getElementById('swap-row').style.display = 'none';
+  for (const id of ['originName', 'originDist', 'destName', 'destDist']) document.getElementById(id).textContent = '';
   setMode('origin');
   setHint(t('hintClickStart'));
 }
@@ -2009,9 +1989,7 @@ function setPlanOffset(mins) {
   // Hide custom time picker when a preset is chosen
   document.getElementById('custom-time-row').style.display = 'none';
   // Update clock button label
-  const clockBtn = document.getElementById('btnPlanTime');
-  const offsetLabel = mins > 0 ? '+' + (mins < 60 ? mins + 'dk' : (mins/60) + 'sa') : 'Planla';
-  if (clockBtn) clockBtn.innerHTML = '⏰ <span style="font-size:.6rem;font-weight:600;opacity:.8">' + offsetLabel + '</span>';
+  setClockLabel(mins === 30 ? t('tPlus30') : mins === 60 ? t('tPlus1h') : mins > 0 ? '+' + mins + ' ' + t('min') : null);
   const label = mins === 0 ? '' : (mins < 60 ? mins + ' dk sonra' : (mins/60) + ' sa sonra');
   setHint(label ? t('planningFor',{label}) : (originStop && destStop ? t('hintRouteRefresh') : t('hintClickStart')));
   if (originStop && destStop) findRoutes();
@@ -2026,7 +2004,7 @@ function expandPanel(count) {
   document.getElementById('map').classList.add('panel-full');
   const handle = document.getElementById('panel-handle');
   handle.classList.add('visible');
-  document.getElementById('ph-label').textContent = count ? count + ' hat bulundu' : '';
+  document.getElementById('ph-label').textContent = count ? t('phCount', { n: count }) : '';
   document.getElementById('ph-btn').textContent = t('phMap');
 }
 
@@ -2069,14 +2047,16 @@ function showPlannerGuide(step) {
   if (step === 'origin') {
     results.innerHTML =
       '<div id="planner-guide">' +
+        '<div class="guide-art">'+ic('pin')+'</div>' +
         '<div class="guide-headline">'+t('guideStartHeadline')+'</div>' +
-        '<button class="guide-gps" onclick="useGPS()">'+t('guideGps')+'</button>' +
+        '<button class="guide-gps" onclick="useGPS()">'+ic('locate')+t('guideGps')+'</button>' +
         '<span class="guide-or">'+t('guideOr')+'</span>' +
       '</div>';
     if (ripple) ripple.classList.add('active');
   } else if (step === 'dest') {
     results.innerHTML =
       '<div id="planner-guide">' +
+        '<div class="guide-art dest">'+ic('flag')+'</div>' +
         '<div class="guide-headline">'+t('guideDestHeadline')+'</div>' +
         '<div class="guide-sub">'+t('guideDestSub')+'</div>' +
       '</div>';
@@ -2135,13 +2115,12 @@ function applyCustomTime() {
   // Mark Özel button active, deactivate presets
   document.querySelectorAll('.plan-time-btn[data-offset]').forEach(b => b.classList.remove('active'));
   document.getElementById('btn-custom-time').classList.add('active');
-  const clockBtn = document.getElementById('btnPlanTime');
   if (planMode === 'arrive') {
     // The typed time is an ARRIVAL deadline within the current service day;
     // planning still starts from "now" (planOffset stays 0).
     arriveByMins = _schedFrame(h * 60 + m);
     planOffset = 0;
-    if (clockBtn) clockBtn.innerHTML = '⏰ <span style="font-size:.6rem;font-weight:600;opacity:.8">→' + val + '</span>';
+    setClockLabel(t('tArrive') + ' ' + val);
     const past = arriveByMins <= _schedNow();  // deadline already behind us (same service day)
     setHint(past ? t('arriveTimePast') : t('arriveByLabel', { time: val }), past);
     if (originStop && destStop) findRoutes();
@@ -2154,7 +2133,7 @@ function applyCustomTime() {
   if (offset < 0) offset += 1440; // next day
   planOffset = offset;
   // Update clock button label
-  if (clockBtn) clockBtn.innerHTML = '⏰ <span style="font-size:.6rem;font-weight:600;opacity:.8">' + val + '</span>';
+  setClockLabel(offset === 0 ? null : val);
   const hint = offset === 0 ? '' : t('planningFor',{label:val});
   setHint(hint || (originStop && destStop ? t('hintRouteRefresh') : t('hintClickStart')));
   if (originStop && destStop) findRoutes();
@@ -2166,13 +2145,10 @@ function setMode(m){
   const isStop=m==='stops';
   document.getElementById('results').style.display=isStop?'none':'';
   document.getElementById('stopPanel').style.display=isStop?'':'none';
-  document.getElementById('originCard').style.display='none';
-  document.getElementById('destCard').style.display='none';
   // X (reset) enabled whenever there's something to clear or exit: a plan in progress, the stops browser or the live tracker
   const rb = document.getElementById('btnReset');
   const hasPlan = !!(originStop || destStop);
   rb.disabled = !(hasPlan || isStop || !!trackTimer);
-  rb.style.color = rb.disabled ? '#4a5568' : '#ef4444';
   renderRecentDests();
   // GPS FAB: only show when picking origin
   document.getElementById('gps-fab')?.classList.toggle('visible', m==='origin');
@@ -2268,7 +2244,7 @@ function applyPoint(lat,lng,which){
     originMarker=L.marker([lat,lng],{icon:mkPinIcon('#2563eb'),zIndexOffset:1100}).bindTooltip(t('tipYou')).addTo(window._map);
     document.getElementById('originName').textContent=stop.stopName;
     document.getElementById('originDist').textContent=fmtDist(meters)+' '+t('nearest');
-    const rb=document.getElementById('btnReset');rb.disabled=false;rb.style.color='#ef4444';rb.style.borderColor='#7f1d1d';
+    document.getElementById('btnReset').disabled=false;
     setMode('dest');
   }else{
     destClick={lat,lng};destStop={...stop,meters};
@@ -2310,8 +2286,8 @@ let _findGen = 0;
 // never be seen.
 function _showPlannerSpinner(msg) {
   document.getElementById('results').innerHTML =
-    '<div style="display:flex;align-items:center;gap:10px;color:#9ca3af;padding:14px 6px;font-size:.85rem">'
-    + '<span class="loading-spin" style="width:14px;height:14px"></span>'
+    '<div class="p-spinner">'
+    + '<span class="loading-spin"></span>'
     + esc(msg)
     + '</div>';
 }
@@ -2359,7 +2335,7 @@ async function findRoutes(){
       : (arriveByMins <= _schedNow() ? t('arriveTimePast') : t('noTripInTime'));
     setHint(noTripMsg || t('noConnection'), true);
     document.getElementById('results').innerHTML =
-      '<p style="color:#4a5568;font-size:.8rem;padding:6px 0">'
+      '<p class="p-empty">'
       + (noTripMsg || t('noConnectionLong')) + '</p>';
     hidePanelHandle();
     _appendTaxiCard(); return;
@@ -2391,51 +2367,58 @@ function renderPlannerResults(matches){
   const cont=document.getElementById('results');
   const isMulti = matches.length && matches[0].isMultiLeg;
   cont.innerHTML='<div class="result-header">' + (isMulti ? t('resultsTransfer') : t('resultsDirect')) + '</div>';
+  const badge = (hex, code) => '<span class="p-route-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+esc(code)+'</span>';
+  const walk = m => '<span class="prc-walk">'+ic('walk')+Math.max(1, Math.round(m / SETTINGS.walkSpeedMpm))+'</span>';
+  const sep = '<span class="prc-sep">'+ic('chevron-right')+'</span>';
+  const stopRow = (cls, name, right) => '<div class="prc-stop '+cls+'"><span class="prc-dot"></span>'
+    + '<span class="prc-stop-name">'+esc(name)+'</span>'+(right ? '<span class="prc-stop-dist">'+right+'</span>' : '')+'</div>';
   for(const m of matches){
-    const c=document.createElement('div');c.className='p-route-card';
+    const c=document.createElement('div');c.className='p-route-card';c._match=m;
     // Arrive-by trips carry concrete clock times — surface them on the card.
     const leaveLine = m._leaveAt != null
-      ? '<div style="font-size:.7rem;color:#a78bfa;margin-top:2px">🕐 <b>'
-        + t('leaveAtArriveAt',{leave:_fmtSched(m._leaveAt),arrive:_fmtSched(m._arriveAt)}) + '</b></div>'
+      ? '<div class="prc-leave">'+ic('clock','sm')+t('leaveAtArriveAt',{leave:_fmtSched(m._leaveAt),arrive:_fmtSched(m._arriveAt)})+'</div>'
       : '';
+    const eta = '<div class="prc-eta" title="~'+m._eta+' '+t('min')+'"><span class="prc-eta-num">'+m._eta+'</span><span class="prc-eta-unit">'+t('min')+'</span></div>';
+    const tagsFor = (live, longWalk, lastBus, multi) =>
+        (multi ? '<span class="p-multileg-badge">'+ic('transfer','sm')+t('oneTransfer')+'</span>' : '')
+      + (live ? '<span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>' : '')
+      + (longWalk ? '<span class="p-longwalk-badge" title="'+t('longWalkTitle')+'">'+t('longWalk')+'</span>' : '')
+      + (lastBus ? '<span class="p-lastbus-badge" title="'+t('lastBusTitle')+'">'+t('lastBus')+'</span>' : '');
     if (m.isMultiLeg) {
       const h1=(m.leg1.route.routeColor||'aaaaaa').replace('#','').padStart(6,'0');
       const h2=(m.leg2.route.routeColor||'aaaaaa').replace('#','').padStart(6,'0');
       const totalRide = m.leg1.ride + m.leg1.wait + m.leg2.ride + m.leg2.wait;
-      const longWalkChip = m._longWalk ? '<span class="p-longwalk-badge" title="'+t('longWalkTitle')+'">'+t('longWalk')+'</span>' : '';
-      const lastBusChip = m._lastBus ? '<span class="p-lastbus-badge" title="'+t('lastBusTitle')+'">'+t('lastBus')+'</span>' : '';
-      const liveChip = m.leg1._live ? '<span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>' : '';
       c.innerHTML =
-        '<div class="p-route-top">'
-        + '<span class="p-multileg-badge">'+t('oneTransfer')+'</span>'
-        + liveChip + longWalkChip + lastBusChip
-        + '<span class="p-route-badge" style="background:#'+h1+';color:'+textOnHex(h1)+'">'+esc(m.leg1.path.displayRouteCode)+'</span>'
-        + '<span class="p-leg-arrow">→</span>'
-        + '<span class="p-route-badge" style="background:#'+h2+';color:'+textOnHex(h2)+'">'+esc(m.leg2.path.displayRouteCode)+'</span>'
-        + '<span class="p-route-eta">~'+m._eta+' '+t('min')+'</span>'
-        + '</div>'
-        + '<div class="p-route-meta">'+t('metaMulti',{a:m.leg1.sc,b:m.leg2.sc,ride:totalRide})+'</div>'
+          '<div class="prc-head"><div class="prc-chain">'
+        +   walk(m.leg1.walkB) + sep + badge(h1, m.leg1.path.displayRouteCode) + sep + badge(h2, m.leg2.path.displayRouteCode) + sep + walk(m.leg2.walkA)
+        + '</div>' + eta + '</div>'
+        + '<div class="prc-tags">'+tagsFor(m.leg1._live, m._longWalk, m._lastBus, true)+'</div>'
         + leaveLine
-        + '<div style="font-size:.7rem;color:#4a90d9;margin-top:2px">🟦 <b>'+esc(m.leg1.board.stopName)+'</b> <span style="color:#4a5568">('+fmtDist(m.leg1.walkB)+')</span></div>'
-        + '<div style="font-size:.7rem;color:#f59e0b">🔁 <b>'+esc(m.leg1.alight.stopName)+'</b>'
-        + (m.leg2.transferWalkM > 0 ? ' <span style="color:#4a5568">'+t('transferWalkParen',{dist:fmtDist(m.leg2.transferWalkM)})+'</span>' : ' <span style="color:#4a5568">'+t('sameStopParen')+'</span>')
+        + '<div class="prc-stops">'
+        +   stopRow('board', m.leg1.board.stopName, fmtDist(m.leg1.walkB))
+        +   stopRow('xfer', m.leg1.alight.stopName, m.leg2.transferWalkM > 0 ? t('transferWalkParen',{dist:fmtDist(m.leg2.transferWalkM)}) : t('sameStopParen'))
+        +   stopRow('alight', m.leg2.alight.stopName, fmtDist(m.leg2.walkA))
         + '</div>'
-        + '<div style="font-size:.7rem;color:#22c55e">🟩 <b>'+esc(m.leg2.alight.stopName)+'</b> <span style="color:#4a5568">('+fmtDist(m.leg2.walkA)+')</span></div>';
+        + '<div class="prc-foot"><span class="p-route-meta">'+t('metaMulti',{a:m.leg1.sc,b:m.leg2.sc,ride:totalRide})+'</span></div>';
     } else {
       const hex=(m.route.routeColor||'aaaaaa').replace('#','').padStart(6,'0');
-      const longWalkChip = m._longWalk ? '<span class="p-longwalk-badge" title="'+t('longWalkTitle')+'">'+t('longWalk')+'</span>' : '';
-      const lastBusChip = m._lastBus ? '<span class="p-lastbus-badge" title="'+t('lastBusTitle')+'">'+t('lastBus')+'</span>' : '';
-      const liveChip = m._live ? '<span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>' : '';
       // Live buses still heading to your board stop, soonest first.
       const st = m.path.busStopList || [], bIdx = st.findIndex(s => s.stopId === m.board.stopId);
       const busChips = (bIdx >= 0 && !planningAhead() ? liveApproaching(st, m.buses || [], bIdx) : []).slice(0,3)
-        .map(b=>'<span class="bus-chip">🚌 '+esc(b.busLabel||t('activeShort'))+' · ~'+Math.max(1,Math.round(b.minsAway))+' '+t('min')+'</span>').join('');
-      c.innerHTML='<div class="p-route-top"><span class="p-route-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+esc(m.path.displayRouteCode)+'</span><span class="p-route-name">'+esc(m.route.name||m.path.headSign)+'</span>'+liveChip+longWalkChip+lastBusChip+'<span class="p-route-eta">~'+m._eta+' '+t('min')+'</span></div>'
-        +'<div class="p-route-meta">'+t('metaDirect',{n:m.sc})+'</div>'
-        +(busChips ? '<div class="p-bus-chips">'+busChips+'</div>' : '')
-        +leaveLine
-        +'<div style="font-size:.7rem;color:#4a90d9;margin-top:2px">🟦 <b>'+esc(m.board.stopName)+'</b> <span style="color:#4a5568">('+fmtDist(m.walkB)+')</span></div>'
-        +'<div style="font-size:.7rem;color:#22c55e">🟩 <b>'+esc(m.alight.stopName)+'</b> <span style="color:#4a5568">('+fmtDist(m.walkA)+')</span></div>';
+        .map(b=>'<span class="bus-chip">'+ic('bus')+esc(b.busLabel||t('activeShort'))+' · ~'+Math.max(1,Math.round(b.minsAway))+' '+t('min')+'</span>').join('');
+      c.innerHTML =
+          '<div class="prc-head"><div class="prc-chain">'
+        +   walk(m.walkB) + sep + badge(hex, m.path.displayRouteCode) + sep + walk(m.walkA)
+        + '</div>' + eta + '</div>'
+        + '<div class="prc-name">'+esc(m.route.name||m.path.headSign)+'</div>'
+        + '<div class="prc-tags">'+tagsFor(m._live, m._longWalk, m._lastBus, false)+'</div>'
+        + leaveLine
+        + '<div class="prc-stops">'
+        +   stopRow('board', m.board.stopName, fmtDist(m.walkB))
+        +   stopRow('alight', m.alight.stopName, fmtDist(m.walkA))
+        + '</div>'
+        + '<div class="prc-foot"><span class="p-route-meta">'+t('metaDirect',{n:m.sc})+'</span>'
+        +   (busChips ? '<span class="p-bus-chips">'+busChips+'</span>' : '') + '</div>';
     }
     c.onclick=()=>showTripDetail(m);cont.appendChild(c);
   }
@@ -2453,7 +2436,7 @@ function _appendTaxiCard() {
   c.className = 'p-taxi-card';
   if (tx.coords && tx.coords.length) c.style.cursor = 'pointer';
   c.innerHTML =
-    '<div class="p-taxi-left"><span class="p-taxi-ico">🚕</span><div>'
+    '<div class="p-taxi-left"><span class="p-taxi-ico">'+ic('car')+'</span><div>'
     + '<div class="p-taxi-title">'+t('taxiTitle')+'</div>'
     + '<div class="p-taxi-sub">'+t('taxiSub',{km:tx.km.toFixed(1),min:tx.min})+'</div>'
     + '</div></div>'
@@ -2474,7 +2457,7 @@ function showTaxiRoute() {
   const line = L.polyline(currentTaxi.coords, { color: '#eab308', weight: 5, opacity: .9 }).addTo(window._map);
   drawnLayers.push(line);
   const mid = _polylineMidpoint(currentTaxi.coords);
-  if (mid) drawnLayers.push(L.marker(mid, { icon: L.divIcon({ className: '', html: '<span class="walk-label">🚕 '+currentTaxi.km.toFixed(1)+' km · ~'+currentTaxi.min+' dk · ≈'+currentTaxi.tl+' ₺</span>', iconSize: null }), interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(window._map));
+  if (mid) drawnLayers.push(L.marker(mid, { icon: L.divIcon({ className: '', html: '<span class="walk-label">'+ic('car')+currentTaxi.km.toFixed(1)+' km · ~'+currentTaxi.min+' dk · ≈'+currentTaxi.tl+' ₺</span>', iconSize: null }), interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(window._map));
   window._map.fitBounds(line.getBounds(), { padding: [45, 45] });
 }
 
@@ -2486,18 +2469,7 @@ function selectPlannerMatch(m, fitMap = true){
   selectedMatch=m;
   document.querySelectorAll('.p-route-card').forEach(c=>c.classList.remove('active'));
   document.querySelector('.p-taxi-card')?.classList.remove('active');
-  if (m.isMultiLeg) {
-    // Active card by matching the two badges + transfer name
-    [...document.getElementById('results').querySelectorAll('.p-route-card')].find(c => {
-      const badges = c.querySelectorAll('.p-route-badge');
-      return badges.length === 2
-          && badges[0].textContent === m.leg1.path.displayRouteCode
-          && badges[1].textContent === m.leg2.path.displayRouteCode;
-    })?.classList.add('active');
-  } else {
-    [...document.getElementById('results').querySelectorAll('.p-route-card')]
-      .find(c=>c.querySelector('.p-route-badge')?.textContent===m.path.displayRouteCode&&c.innerHTML.includes(m.path.headSign))?.classList.add('active');
-  }
+  [...document.getElementById('results').querySelectorAll('.p-route-card')].find(c => c._match === m)?.classList.add('active');
   clearDrawn();clearBuses();hideNetworkStops();
 
   // Shared walk generation counter — both branches use _drawWalk and need the
@@ -2575,7 +2547,7 @@ function selectPlannerMatch(m, fitMap = true){
   for(const s of tripStops){
     const isB=s.stopId===m.board.stopId, isA=s.stopId===m.alight.stopId;
     drawnLayers.push(L.marker([parseFloat(s.lat),parseFloat(s.lng)],{icon:mkStopIcon(isB?'#2563eb':isA?'#16a34a':'#'+ROUTE_COLOR,isB||isA?14:9),zIndexOffset:isB||isA?500:200})
-      .bindTooltip((isB?'🟦 ':isA?'🟩 ':'')+s.stopName,{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
+      .bindTooltip((isB?'<span class="tt-board">'+ic('bus')+'</span>':isA?'<span class="tt-alight">'+ic('flag')+'</span>':'')+s.stopName,{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
       .on('click', () => openStopOnMap(s.stopId))
       .addTo(window._map));
   }
@@ -2625,8 +2597,9 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
       const color  = isB ? (boardIsTransfer ? '#f59e0b' : '#2563eb')
                   : isA ? (alight === m.leg2.alight ? '#16a34a' : '#f59e0b')
                   : '#'+legColorHex;
-      const prefix = isB ? (boardIsTransfer ? '🔁 ' : '🟦 ')
-                  : isA ? (alight === m.leg2.alight ? '🟩 ' : '🔁 ')
+      const xferTip = '<span class="tt-xfer">' + ic('transfer') + '</span>';
+      const prefix = isB ? (boardIsTransfer ? xferTip : '<span class="tt-board">' + ic('bus') + '</span>')
+                  : isA ? (alight === m.leg2.alight ? '<span class="tt-alight">' + ic('flag') + '</span>' : xferTip)
                   : '';
       drawnLayers.push(L.marker([parseFloat(s.lat), parseFloat(s.lng)], {
         icon: mkStopIcon(color, isB || isA ? 14 : 9),
@@ -2674,9 +2647,9 @@ function busPopup(b, code, stops) {
   const next = b.onRoute && b.stopIdx >= 0 ? stops?.[b.stopIdx + 1] : null;
   let html = '<b>'+esc(code||'')+'</b>';
   if (b.busLabel) html += ' · '+esc(b.busLabel);
-  if (b.accessible) html += ' <span title="'+t('popupAccessible')+'">♿</span>';
-  if (cur)  html += '<br><span style="color:#7eb3f7">'+t('popupNow')+'</span> '+esc(cur.stopName);
-  if (next) html += '<br><span style="color:#22c55e">'+t('popupNext')+'</span> '+esc(next.stopName);
+  if (b.accessible) html += accIc();
+  if (cur)  html += '<br><span class="tt-board">'+t('popupNow')+'</span> '+esc(cur.stopName);
+  if (next) html += '<br><span class="tt-alight">'+t('popupNext')+'</span> '+esc(next.stopName);
   return html;
 }
 // Heading for the marker arrow: the vehicle's own, else toward its next stop.
@@ -2737,7 +2710,7 @@ async function trackRoute(code, dir) {
   if (!getPathCache().length) {
     results.style.display = '';
     document.getElementById('stopPanel').style.display = 'none';
-    results.innerHTML = '<div style="padding:16px 4px;color:#4a5568;font-size:.82rem">'+t('routeDataLoading')+'</div>';
+    results.innerHTML = '<div class="p-spinner"><span class="loading-spin"></span>'+t('routeDataLoading')+'</div>';
     const ok = await new Promise(resolve => {
       const deadline = Date.now() + 60000;
       const iv = setInterval(() => {
@@ -2746,14 +2719,14 @@ async function trackRoute(code, dir) {
       }, 300);
     });
     if (!ok) {
-      results.innerHTML = '<div style="padding:16px 4px;color:#ef4444;font-size:.82rem">'+t('routeDataFailed')+'</div>';
+      results.innerHTML = '<div class="p-error">'+t('routeDataFailed')+'</div>';
       return;
     }
   }
   trackedPaths = getPathCache().filter(pe => pe.path.displayRouteCode === code)
     .sort((a, b) => Number(a.path.direction) - Number(b.path.direction));
   if (!trackedPaths.length) {
-    results.innerHTML = '<div style="padding:16px 4px;color:#ef4444;font-size:.82rem">' + t('routeNotFound',{code:esc(code)}) + '</div>';
+    results.innerHTML = '<div class="p-error">' + t('routeNotFound',{code:esc(code)}) + '</div>';
     return;
   }
   const want = dir == null ? -1 : trackedPaths.findIndex(pe => String(pe.path.direction) === String(dir));
@@ -2764,7 +2737,7 @@ async function trackRoute(code, dir) {
 
   showTrackPanel();
   const rb = document.getElementById('btnReset');
-  rb.disabled = false; rb.style.color = '#ef4444';
+  rb.disabled = false;
   if (window._map) window._map.invalidateSize();
   await selectTrackPath(trackedPathIdx);
   trackTimer = setInterval(() => {
@@ -2778,11 +2751,11 @@ function showTrackPanel() {
   const cont = document.getElementById('results');
   cont.style.display = '';
   document.getElementById('stopPanel').style.display = 'none';
-  let html = '<div style="padding:10px 2px">';
-  html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">';
-  html += '<button class="track-back" onclick="closeTrackPanel()">'+t('trackBack')+'</button>';
+  let html = '<div class="track-wrap">';
+  html += '<button class="track-back" onclick="closeTrackPanel()">'+ic('chevron-left')+t('trackBack')+'</button>';
+  html += '<div class="track-title">';
   html += '<span class="p-route-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+esc(pe.path.displayRouteCode)+'</span>';
-  html += '<span style="font-weight:700;font-size:.88rem;flex:1">'+esc(pe.route.name||pe.path.headSign)+'</span>';
+  html += '<span class="track-title-name">'+esc(pe.route.name||pe.path.headSign)+'</span>';
   html += '<span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>';
   html += '</div>';
   html += '<div class="track-dirs">';
@@ -2791,7 +2764,7 @@ function showTrackPanel() {
           + esc(p.path.headSign || t('dirN',{n:(i+1)})) + '</button>';
   });
   html += '</div>';
-  html += '<div class="track-bus-list" id="track-bus-list"><div style="color:#4a5568;font-size:.75rem;padding:4px 0">'+t('busesLoading')+'</div></div>';
+  html += '<div class="track-bus-list" id="track-bus-list"><div class="muted-note">'+t('busesLoading')+'</div></div>';
   html += '<div class="track-refresh" id="track-refresh"></div>';
   html += '</div>';
   cont.innerHTML = html;
@@ -2831,7 +2804,7 @@ async function selectTrackPath(idx, refreshOnly = false) {
 function renderTrackBuses(buses, pe, hex) {
   const list = document.getElementById('track-bus-list');
   if (!list) return;
-  const msg = txt => '<div style="color:#4a5568;font-size:.75rem;padding:4px 0">'+txt+'</div>';
+  const msg = txt => '<div class="muted-note">'+txt+'</div>';
   if (!buses) { list.innerHTML = msg(t('liveFailed')); return; }
   const stops = pe.path.busStopList || [];
   const on = buses.filter(b => b.onRoute).sort((a, b) => (b.stopIdx + b.frac) - (a.stopIdx + a.frac));
@@ -2839,13 +2812,13 @@ function renderTrackBuses(buses, pe, hex) {
   const last = stops.length - 1;
   list.innerHTML = on.map(b => {
     const rem = Math.max(0, last - b.stopIdx);
-    const col = rem <= 3 ? '#ef4444' : rem <= 8 ? '#22c55e' : '#7eb3f7';
+    const col = rem <= 3 ? 'eta-ride' : rem <= 8 ? 'eta-mid' : 'eta-near';
     const where = stops[b.stopIdx]?.stopName || t('locUnknown');
     return '<div class="track-bus-row" onclick="window._map&&window._map.setView(['+b.lat+','+b.lng+'],16)">'
-      + '<div class="bus-dot" style="background:#'+hex+';width:10px;height:10px;border-radius:50%;flex-shrink:0"></div>'
-      + '<div style="flex:1"><b>' + esc(b.busLabel || t('busWord')) + '</b>' + (b.accessible ? ' <span title="'+t('popupAccessible')+'">♿</span>' : '')
-      + '<div style="font-size:.68rem;color:#4a5568">' + (b.atStop ? t('atStopShort') + ' ' : '') + esc(where) + '</div></div>'
-      + '<span style="font-size:.72rem;font-weight:700;color:'+col+'">' + t('stopsLeft',{n:rem}) + '</span>'
+      + '<div class="bus-dot" style="background:#'+hex+';width:10px;height:10px"></div>'
+      + '<div class="live-main"><b>' + esc(b.busLabel || t('busWord')) + '</b>' + (b.accessible ? accIc() : '')
+      + '<div class="live-sub">' + (b.atStop ? t('atStopShort') + ' ' : '') + esc(where) + '</div></div>'
+      + '<span class="live-eta '+col+'">' + t('stopsLeft',{n:rem}) + '</span>'
       + '</div>';
   }).join('');
 }
@@ -3031,17 +3004,20 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   let html = '';
 
   // Back button + route header
-  html += '<div style="display:flex;align-items:center;gap:8px;padding-bottom:8px;border-bottom:1px solid #252d40;margin-bottom:10px">'
-        +   '<button class="trip-back" onclick="closeTripDetail()">'+t('backToLines')+'</button>'
-        +   '<span class="p-route-badge" style="background:#'+hex+';color:'+txt+'">'+m.path.displayRouteCode+'</span>'
-        +   '<span style="font-size:.78rem;font-weight:600;flex:1">'+esc(m.path.headSign)+'</span>'
-        +   '<button class="trip-back" title="'+t('shareTripTitle')+'" onclick="shareTrip()">'+t('shareTripBtn')+'</button>'
+  html += '<div class="trip-head">'
+        +   '<button class="trip-back" onclick="closeTripDetail()">'+ic('chevron-left')+t('backToLines')+'</button>'
+        +   '<span class="spacer"></span>'
+        +   '<button class="trip-back share" title="'+t('shareTripTitle')+'" onclick="shareTrip()">'+ic('share','sm')+t('shareTripBtn')+'</button>'
+        + '</div>'
+        + '<div class="trip-head" style="border:0;padding:0;margin-bottom:16px">'
+        +   '<span class="p-route-badge" style="background:#'+hex+';color:'+txt+'">'+esc(m.path.displayRouteCode)+'</span>'
+        +   '<span class="trip-head-name">'+esc(m.path.headSign)+'</span>'
         + '</div>';
 
   // ── Start guided trip ─────────────────────────────────────────────────────
   html += !canStartGuidedTrip(m)
     ? '<p class="guided-start-hint">'+t('startTripPlanAhead')+'</p>'
-    : '<button class="guided-start-btn" onclick="startGuidedTrip()">🧭 '+t('startTrip')+'</button>';
+    : '<button class="guided-start-btn" onclick="startGuidedTrip()">'+ic('navigation')+t('startTrip')+'</button>';
 
   // ── Journey summary ──────────────────────────────────────────────────────
   html += '<div class="trip-section">';
@@ -3049,7 +3025,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
 
   // Walk to board
   html += '<div class="journey-step">'
-        +   '<span class="journey-icon">🚶</span>'
+        +   '<span class="journey-icon">'+ic('walk')+'</span>'
         +   '<span class="journey-time" id="trip-walk-board-time">~'+walkToMins+' '+t('min')+'</span>'
         +   '<div><span class="journey-stop-name">'+esc(m.board.stopName)+'</span> <span class="journey-stop-id">#'+m.board.stopId+'</span>'
         +   '<div class="journey-detail" id="trip-walk-board-detail">'+t('walkBoardDetail',{dist:fmtDist(m.walkB),mins:walkToMins})+'</div>'
@@ -3057,19 +3033,19 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
         + '</div>';
 
   // Wait
-  const waitCol = atStopReachable ? '#3b82f6' : waitIsLive ? '#22c55e' : '#f59e0b';
+  const waitCol = atStopReachable ? 'wait-at' : waitIsLive ? 'wait-live' : 'wait-sched';
   html += '<div class="journey-step">'
-        +   '<span class="journey-icon">⏱</span>'
-        +   '<span class="journey-time" style="color:'+waitCol+'">'+(waitMins === 0 ? t('nowWord') : '~'+waitMins+' '+t('min'))+'</span>'
+        +   '<span class="journey-icon">'+ic('hourglass')+'</span>'
+        +   '<span class="journey-time '+waitCol+'">'+(waitMins === 0 ? t('nowWord') : '~'+waitMins+' '+t('min'))+'</span>'
         +   '<div><span class="journey-main">'+esc(waitLabel)+'</span>'
         +   '<div class="journey-detail">'+esc(waitDetail)+'</div>'
-        +   (isLastSeferDetail ? '<div class="journey-detail" style="color:#fbbf24;font-weight:700">⚠️ '+t('lastSeferNote')+'</div>' : '')
+        +   (isLastSeferDetail ? '<div class="journey-detail warn">'+ic('alert')+t('lastSeferNote')+'</div>' : '')
         +   '</div>'
         + '</div>';
 
   // Ride
   html += '<div class="journey-step">'
-        +   '<span class="journey-icon">🚌</span>'
+        +   '<span class="journey-icon ride">'+ic('bus')+'</span>'
         +   '<span class="journey-time">~'+rideMins+' '+t('min')+'</span>'
         +   '<div><span class="journey-main">'+t('metaDirect',{n:m.sc})+'</span>'
         +   '<div class="journey-detail">'+esc(m.path.headSign)+'</div>'
@@ -3078,7 +3054,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
 
   // Alight + walk to dest
   html += '<div class="journey-step">'
-        +   '<span class="journey-icon">🏁</span>'
+        +   '<span class="journey-icon end">'+ic('flag')+'</span>'
         +   '<span class="journey-time" id="trip-walk-alight-time">~'+walkFromMins+' '+t('min')+'</span>'
         +   '<div><span class="journey-stop-name">'+esc(m.alight.stopName)+'</span> <span class="journey-stop-id">#'+m.alight.stopId+'</span>'
         +   '<div class="journey-detail" id="trip-walk-alight-detail">'+t('walkAlightDetail',{dist:fmtDist(m.walkA),mins:walkFromMins})+'</div>'
@@ -3096,18 +3072,18 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     html += '<div class="trip-section">';
     html += '<div class="trip-section-title">'+t('incomingBuses')+' <span class="p-live-badge">'+t('live')+'</span></div>';
     atStop.forEach(b => {
-      html += '<div class="live-row"><div class="bus-dot dot-blue" style="width:10px;height:10px"></div>'
-            + '<div style="flex:1"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'+(b.accessible ? ' <span title="'+t('popupAccessible')+'">♿</span>' : '')+'</div>'
-            + '<span class="live-eta" style="color:#3b82f6">'+t('busArrivedExcl')+'</span></div>';
+      html += '<div class="live-row"><div class="bus-dot dot-blue"></div>'
+            + '<div class="live-main"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'+(b.accessible ? accIc() : '')+'</div>'
+            + '<span class="live-eta eta-at">'+t('busArrivedExcl')+'</span></div>';
     });
     approaching.slice(0, 4).forEach(b => {
       const dot = b.stopsAway <= 2 ? 'dot-blue' : b.stopsAway <= 5 ? 'dot-green' : 'dot-yellow';
-      const col = b.stopsAway <= 2 ? '#3b82f6' : b.stopsAway <= 5 ? '#22c55e' : '#f59e0b';
+      const col = b.stopsAway <= 2 ? 'eta-near' : b.stopsAway <= 5 ? 'eta-mid' : 'eta-far';
       const late = b.minsAway < walkToMins - REACH_GRACE_MIN;
-      html += '<div class="live-row'+(late ? ' muted' : '')+'"><div class="bus-dot '+dot+'" style="width:10px;height:10px"></div>'
-            + '<div style="flex:1"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'+(b.accessible ? ' <span title="'+t('popupAccessible')+'">♿</span>' : '')
-            + '<div style="font-size:.68rem;color:#4a5568">'+t('stopsAwayText',{n:b.stopsAway})+'</div></div>'
-            + '<span class="live-eta" style="color:'+col+'">~'+Math.max(1, Math.round(b.minsAway))+' '+t('min')+'</span></div>';
+      html += '<div class="live-row'+(late ? ' muted' : '')+'"><div class="bus-dot '+dot+'"></div>'
+            + '<div class="live-main"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'+(b.accessible ? accIc() : '')
+            + '<div class="live-sub">'+t('stopsAwayText',{n:b.stopsAway})+'</div></div>'
+            + '<span class="live-eta '+col+'">~'+Math.max(1, Math.round(b.minsAway))+' '+t('min')+'</span></div>';
     });
     html += '</div>';
   }
@@ -3115,7 +3091,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   // ── Scheduled times ──────────────────────────────────────────────────────
   if (nextTimes.length) {
     html += '<div class="trip-section">';
-    html += '<div class="trip-section-title">'+t('schedTimes')+' <span style="font-weight:400;opacity:.6">'+t('schedApprox')+'</span></div>';
+    html += '<div class="trip-section-title">'+t('schedTimes')+' <span class="sub">'+t('schedApprox')+'</span></div>';
     html += '<div class="dep-chips">';
     nextTimes.forEach((tm, i) => { html += '<span class="dep-chip'+(i===0?' next':'')+'">'+tm+'</span>'; });
     html += '</div></div>';
@@ -3127,10 +3103,10 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     html += '<div class="trip-section-title">'+t('activeOnRoute')+'</div>';
     onBoard.forEach(b => {
       const rem = alightIdx - b.stopIdx;
-      html += '<div class="live-row"><div class="bus-dot dot-orange" style="width:10px;height:10px"></div>'
-            + '<div style="flex:1"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'
-            + '<div style="font-size:.68rem;color:#4a5568">'+t('stopsLeft',{n:rem})+'</div></div>'
-            + '<span class="live-eta" style="color:#ef4444">~'+Math.max(1, Math.round(_liveMinsTo(stops, b, alightIdx, nowMins)))+' '+t('min')+'</span></div>';
+      html += '<div class="live-row"><div class="bus-dot dot-orange"></div>'
+            + '<div class="live-main"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'
+            + '<div class="live-sub">'+t('stopsLeft',{n:rem})+'</div></div>'
+            + '<span class="live-eta eta-ride">~'+Math.max(1, Math.round(_liveMinsTo(stops, b, alightIdx, nowMins)))+' '+t('min')+'</span></div>';
     });
     html += '</div>';
   }
@@ -3153,7 +3129,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
             +   '<span class="tl-id">#'+s.stopId+'</span>';
       if (isBoard)  html += ' <span class="tl-badge board">'+t('tlBoard')+'</span>';
       if (isAlight) html += ' <span class="tl-badge alight">'+t('tlAlight')+'</span>';
-      if (hasBus) html += ' <span class="tl-badge bus">🚌</span>';
+      if (hasBus) html += ' <span class="tl-badge bus">'+ic('bus')+'</span>';
       html += '</div>';
     });
     html += '</div></div>';
@@ -3163,7 +3139,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   const cont = document.getElementById('results');
   // Keep the reader's place across the live refresh re-render.
   const prevScroll = cont.firstElementChild?.scrollTop || 0;
-  cont.innerHTML = '<div style="padding:12px 2px;overflow-y:auto;height:100%">' + html + '</div>';
+  cont.innerHTML = '<div class="trip-detail">' + html + '</div>';
   if (skipMap && prevScroll) cont.firstElementChild.scrollTop = prevScroll;
   document.getElementById('stopPanel').style.display = 'none';
   cont.style.display = '';
@@ -3175,9 +3151,9 @@ function _legLiveLine(leg) {
   const st = leg.path.busStopList || [], i = st.findIndex(s => s.stopId === leg.board.stopId);
   if (i < 0) return '';
   const here = leg.buses.find(b => b.onRoute && b.stopIdx === i && b.atStop);
-  if (here) return '<div class="journey-detail" style="color:#3b82f6">🚌 '+esc(here.busLabel||t('activeShort'))+' · '+t('busArrivedExcl')+'</div>';
+  if (here) return '<div class="journey-detail live-near">'+ic('bus')+' '+esc(here.busLabel||t('activeShort'))+' · '+t('busArrivedExcl')+'</div>';
   const a = liveApproaching(st, leg.buses, i)[0];
-  return a ? '<div class="journey-detail" style="color:#22c55e">🚌 '+t('busAwayDetail',{plate:esc(a.busLabel||t('activeShort')),n:a.stopsAway})+' · ~'+Math.max(1,Math.round(a.minsAway))+' '+t('min')+'</div>' : '';
+  return a ? '<div class="journey-detail live-ok">'+ic('bus')+' '+t('busAwayDetail',{plate:esc(a.busLabel||t('activeShort')),n:a.stopsAway})+' · ~'+Math.max(1,Math.round(a.minsAway))+' '+t('min')+'</div>' : '';
 }
 
 function _showMultiLegTripDetail(m) {
@@ -3197,27 +3173,30 @@ function _showMultiLegTripDetail(m) {
 
   let html = '';
   // Header
-  html += '<div style="display:flex;align-items:center;gap:6px;padding-bottom:8px;border-bottom:1px solid #252d40;margin-bottom:10px;flex-wrap:wrap">'
-        +   '<button class="trip-back" onclick="closeTripDetail()">'+t('backToLines')+'</button>'
-        +   '<span class="p-multileg-badge">'+t('oneTransfer')+'</span>'
+  html += '<div class="trip-head">'
+        +   '<button class="trip-back" onclick="closeTripDetail()">'+ic('chevron-left')+t('backToLines')+'</button>'
+        +   '<span class="spacer"></span>'
+        +   '<button class="trip-back share" title="'+t('shareTripTitle')+'" onclick="shareTrip()">'+ic('share','sm')+t('shareTripBtn')+'</button>'
+        + '</div>'
+        + '<div class="trip-head" style="border:0;padding:0;margin-bottom:16px">'
         +   '<span class="p-route-badge" style="background:#'+h1+';color:'+textOnHex(h1)+'">'+esc(m.leg1.path.displayRouteCode)+'</span>'
-        +   '<span class="p-leg-arrow">→</span>'
+        +   '<span class="p-leg-arrow">'+ic('chevron-right')+'</span>'
         +   '<span class="p-route-badge" style="background:#'+h2+';color:'+textOnHex(h2)+'">'+esc(m.leg2.path.displayRouteCode)+'</span>'
-        +   '<span style="flex:1"></span>'
-        +   '<button class="trip-back" title="'+t('shareTripTitle')+'" onclick="shareTrip()">'+t('shareTripBtn')+'</button>'
+        +   '<span class="p-multileg-badge">'+ic('transfer','sm')+t('oneTransfer')+'</span>'
+        +   '<span class="spacer"></span>'
         +   '<span class="p-route-eta">~'+m._eta+' '+t('min')+'</span>'
         + '</div>';
 
   // Arrive-by: concrete clock times instead of the "from now" wait framing.
   if (m._leaveAt != null) {
-    html += '<div style="font-size:.78rem;color:#a78bfa;margin:0 0 8px">🕐 <b>'
-          + t('leaveAtArriveAt',{leave:_fmtSched(m._leaveAt),arrive:_fmtSched(m._arriveAt)}) + '</b></div>';
+    html += '<div class="trip-leave">'+ic('clock','sm')
+          + t('leaveAtArriveAt',{leave:_fmtSched(m._leaveAt),arrive:_fmtSched(m._arriveAt)}) + '</div>';
   }
 
   // Start guided trip
   html += !canStartGuidedTrip(m)
     ? '<p class="guided-start-hint">'+t('startTripPlanAhead')+'</p>'
-    : '<button class="guided-start-btn" onclick="startGuidedTrip()">🧭 '+t('startTrip')+'</button>';
+    : '<button class="guided-start-btn" onclick="startGuidedTrip()">'+ic('navigation')+t('startTrip')+'</button>';
 
   // Journey summary
   html += '<div class="trip-section">';
@@ -3225,8 +3204,8 @@ function _showMultiLegTripDetail(m) {
 
   // 1. Walk to board
   html += '<div class="journey-step">'
-        +   '<span class="journey-icon">🚶</span>'
-        +   '<div style="flex:1">'
+        +   '<span class="journey-icon">'+ic('walk')+'</span>'
+        +   '<div>'
         +     '<div class="journey-main" id="ml-leg1-board-main">'+t('mlWalk',{mins:walkBMins,dist:fmtDist(m.leg1.walkB)})+'</div>'
         +     '<div class="journey-detail">'+t('mlBoard',{stop:esc(m.leg1.board.stopName)})+'</div>'
         +   '</div>'
@@ -3234,8 +3213,8 @@ function _showMultiLegTripDetail(m) {
 
   // 2. Leg 1 ride
   html += '<div class="journey-step">'
-        +   '<span class="p-route-badge" style="background:#'+h1+';color:'+textOnHex(h1)+'">'+esc(m.leg1.path.displayRouteCode)+'</span>'
-        +   '<div style="flex:1">'
+        +   '<span class="journey-icon badge"><span class="p-route-badge" style="background:#'+h1+';color:'+textOnHex(h1)+'">'+esc(m.leg1.path.displayRouteCode)+'</span></span>'
+        +   '<div>'
         +     '<div class="journey-main">'+t('mlLeg1Main',{wait:m.leg1.wait,ride:m.leg1.ride})
         +       (m.leg1._live ? ' <span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>' : '')+'</div>'
         +     '<div class="journey-detail">'+t('mlLegDetail',{sc:m.leg1.sc,from:esc(m.leg1.board.stopName),to:esc(m.leg1.alight.stopName)})+'</div>'
@@ -3245,8 +3224,8 @@ function _showMultiLegTripDetail(m) {
 
   // 3. Aktarma
   html += '<div class="journey-step">'
-        +   '<span class="journey-icon">🔁</span>'
-        +   '<div style="flex:1">'
+        +   '<span class="journey-icon xfer">'+ic('transfer')+'</span>'
+        +   '<div>'
         +     '<div class="journey-main">'+t('xferTitle',{stop:esc(m.leg1.alight.stopName)})
         +       (m.leg2.transferWalkM > 0 ? '' : t('sameStopShort'))+'</div>'
         +     '<div class="journey-detail" id="ml-transfer-detail">'
@@ -3260,8 +3239,8 @@ function _showMultiLegTripDetail(m) {
 
   // 4. Leg 2 ride
   html += '<div class="journey-step">'
-        +   '<span class="p-route-badge" style="background:#'+h2+';color:'+textOnHex(h2)+'">'+esc(m.leg2.path.displayRouteCode)+'</span>'
-        +   '<div style="flex:1">'
+        +   '<span class="journey-icon badge"><span class="p-route-badge" style="background:#'+h2+';color:'+textOnHex(h2)+'">'+esc(m.leg2.path.displayRouteCode)+'</span></span>'
+        +   '<div>'
         +     '<div class="journey-main">'+t('mlRideOnly',{ride:m.leg2.ride})+'</div>'
         +     '<div class="journey-detail">'+t('mlLegDetail',{sc:m.leg2.sc,from:esc(m.leg2.board.stopName),to:esc(m.leg2.alight.stopName)})+'</div>'
         +   '</div>'
@@ -3269,8 +3248,8 @@ function _showMultiLegTripDetail(m) {
 
   // 5. Walk to dest
   html += '<div class="journey-step">'
-        +   '<span class="journey-icon">🚶</span>'
-        +   '<div style="flex:1">'
+        +   '<span class="journey-icon">'+ic('walk')+'</span>'
+        +   '<div>'
         +     '<div class="journey-main" id="ml-leg2-alight-main">'+t('mlWalk',{mins:walkAMins,dist:fmtDist(m.leg2.walkA)})+'</div>'
         +     '<div class="journey-detail">'+t('mlAlight',{stop:esc(m.leg2.alight.stopName)})+'</div>'
         +   '</div>'
@@ -3279,7 +3258,7 @@ function _showMultiLegTripDetail(m) {
   html += '</div>';
 
   const cont = document.getElementById('results');
-  cont.innerHTML = '<div style="padding:12px 2px;overflow-y:auto;height:100%">' + html + '</div>';
+  cont.innerHTML = '<div class="trip-detail">' + html + '</div>';
   document.getElementById('stopPanel').style.display = 'none';
   cont.style.display = '';
 }
@@ -3493,7 +3472,7 @@ function drawGuidedStep(step) {
     // Straight dashed line first (instant), then swap in the real Valhalla
     // walking route — same road-following geometry the normal trip view uses.
     const line = add(L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: col, weight: 5, opacity: .9, dashArray: '8,8' }));
-    if (step.toStop) add(L.marker([b.lat, b.lng], { icon: mkStopIcon(col, 14) }).bindTooltip('🚏 ' + esc(step.toStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
+    if (step.toStop) add(L.marker([b.lat, b.lng], { icon: mkStopIcon(col, 14) }).bindTooltip(ic('stop') + esc(step.toStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
     else add(L.marker([b.lat, b.lng], { icon: mkPinIcon('#16a34a') }));
     const applyRoute = coords => {
       if (!coords || coords.length < 2) return;
@@ -3509,7 +3488,7 @@ function drawGuidedStep(step) {
     }
   } else if (step.type === 'WAIT') {
     const p = C(step.boardStop);
-    add(L.marker(p, { icon: mkStopIcon('#2563eb', 15) }).bindTooltip('🚏 ' + esc(step.boardStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
+    add(L.marker(p, { icon: mkStopIcon('#2563eb', 15) }).bindTooltip(ic('stop') + esc(step.boardStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
     fit([p]);
   } else if (step.type === 'RIDE') {
     const slice = routeSliceCoords(step.path.pointList || [], step.boardStop, step.alightStop);
@@ -3521,12 +3500,12 @@ function drawGuidedStep(step) {
     if (bi >= 0 && ai > bi) {
       for (let i = bi + 1; i < ai; i++) {
         const s = step.stops[i];
-        add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f59e0b', weight: 2, fillColor: '#0d1520', fillOpacity: 1 })
+        add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f59e0b', weight: 2, fillColor: '#ffffff', fillOpacity: 1 })
           .bindTooltip(esc(s.stopName), { direction: 'top' }));
       }
     }
-    add(L.marker(bp, { icon: mkStopIcon('#2563eb', 13) }).bindTooltip('🚌 ' + esc(step.boardStop.stopName), { direction: 'top' }));
-    add(L.marker(ap, { icon: mkStopIcon('#16a34a', 15) }).bindTooltip('🏁 ' + esc(step.alightStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
+    add(L.marker(bp, { icon: mkStopIcon('#2563eb', 13) }).bindTooltip(ic('bus') + esc(step.boardStop.stopName), { direction: 'top' }));
+    add(L.marker(ap, { icon: mkStopIcon('#16a34a', 15) }).bindTooltip(ic('flag') + esc(step.alightStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
     fit(slice.length ? slice : [bp, ap]);
   } else if (step.type === 'ARRIVED') {
     if (destClick) { add(L.marker([destClick.lat, destClick.lng], { icon: mkPinIcon('#16a34a') })); window._map.setView([destClick.lat, destClick.lng], 16); }
@@ -3629,22 +3608,22 @@ function guidedWaitDetail(step) {
     if (here.length || appr.length) {
       html += '<div class="trip-section"><div class="trip-section-title">' + t('incomingBuses') + ' <span class="p-live-badge">' + t('live') + '</span></div>';
       here.forEach(b => {
-        html += '<div class="live-row"><div class="bus-dot dot-blue" style="width:10px;height:10px"></div>'
-          + '<div style="flex:1"><b>' + esc(b.busLabel || t('activeShort')) + '</b></div>'
-          + '<span class="live-eta" style="color:#3b82f6">' + t('busArrivedExcl') + '</span></div>';
+        html += '<div class="live-row"><div class="bus-dot dot-blue"></div>'
+          + '<div class="live-main"><b>' + esc(b.busLabel || t('activeShort')) + '</b></div>'
+          + '<span class="live-eta eta-at">' + t('busArrivedExcl') + '</span></div>';
       });
       appr.forEach(b => {
-        html += '<div class="live-row"><div class="bus-dot ' + (b.stopsAway <= 2 ? 'dot-blue' : b.stopsAway <= 5 ? 'dot-green' : 'dot-yellow') + '" style="width:10px;height:10px"></div>'
-          + '<div style="flex:1"><b>' + esc(b.busLabel || t('activeShort')) + '</b>'
-          + '<div style="font-size:.68rem;color:#4a5568">' + t('stopsAwayText', { n: b.stopsAway }) + '</div></div>'
-          + '<span class="live-eta" style="color:#22c55e">~' + Math.max(1, Math.round(b.minsAway)) + ' ' + t('min') + '</span></div>';
+        html += '<div class="live-row"><div class="bus-dot ' + (b.stopsAway <= 2 ? 'dot-blue' : b.stopsAway <= 5 ? 'dot-green' : 'dot-yellow') + '"></div>'
+          + '<div class="live-main"><b>' + esc(b.busLabel || t('activeShort')) + '</b>'
+          + '<div class="live-sub">' + t('stopsAwayText', { n: b.stopsAway }) + '</div></div>'
+          + '<span class="live-eta eta-mid">~' + Math.max(1, Math.round(b.minsAway)) + ' ' + t('min') + '</span></div>';
       });
       html += '</div>';
     }
   }
   const chips = _nextTimes(_gSchedTimes(step).map(trip => trip.time), 6);   // soonest 6 departures, wrap-aware
   if (chips.length) {
-    html += '<div class="trip-section"><div class="trip-section-title">' + t('schedTimes') + ' <span style="font-weight:400;opacity:.6">' + t('schedApprox') + '</span></div><div class="dep-chips">';
+    html += '<div class="trip-section"><div class="trip-section-title">' + t('schedTimes') + ' <span class="sub">' + t('schedApprox') + '</span></div><div class="dep-chips">';
     chips.forEach((tm, i) => { html += '<span class="dep-chip' + (i === 0 ? ' next' : '') + '">' + tm + '</span>'; });
     html += '</div></div>';
   }
@@ -3664,7 +3643,7 @@ function guidedRideDetail(step) {
       + '<span class="tl-name">' + esc(s.stopName) + '</span><span class="tl-id">#' + s.stopId + '</span>';
     if (isBoard) html += ' <span class="tl-badge board">' + t('tlBoard') + '</span>';
     if (isAlight) html += ' <span class="tl-badge alight">' + t('tlAlight') + '</span>';
-    if (hasBus && !isBoard && !isAlight) html += ' <span class="tl-badge bus">🚌</span>';
+    if (hasBus && !isBoard && !isAlight) html += ' <span class="tl-badge bus">' + ic('bus') + '</span>';
     html += '</div>';
   }
   return html + '</div></div>';
@@ -3698,19 +3677,19 @@ function guidedRenderBanner() {
   const el = document.getElementById('guided-banner');
   if (!el || !guided.active) return;
   const step = guided.steps[guided.idx];
-  let icon = '🧭', primary = '', secondary = '', actionLabel = t('navNext');
+  let icon = 'navigation', primary = '', secondary = '', actionLabel = t('navNext');
   if (step.type === 'WALK') {
-    icon = '🚶'; primary = step.toStop ? t('navWalkTo', { stop: esc(step.toStop.stopName) }) : t('navWalkToDest');
+    icon = 'walk'; primary = step.toStop ? t('navWalkTo', { stop: esc(step.toStop.stopName) }) : t('navWalkToDest');
     secondary = t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
   } else if (step.type === 'TRANSFER') {
-    icon = '🔁'; primary = step.sameStop ? t('navTransferSame', { stop: esc(step.toStop.stopName) }) : t('navTransferWalk', { stop: esc(step.toStop.stopName) });
+    icon = 'transfer'; primary = step.sameStop ? t('navTransferSame', { stop: esc(step.toStop.stopName) }) : t('navTransferWalk', { stop: esc(step.toStop.stopName) });
     secondary = step.sameStop ? t('navTransferSameSub') : t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
   } else if (step.type === 'WAIT') {
-    icon = '⏱'; primary = t('navWaitAt', { stop: esc(step.boardStop.stopName) }); secondary = guidedWaitText(step); actionLabel = t('navIBoarded');
+    icon = 'hourglass'; primary = t('navWaitAt', { stop: esc(step.boardStop.stopName) }); secondary = guidedWaitText(step); actionLabel = t('navIBoarded');
   } else if (step.type === 'RIDE') {
-    icon = '🚌'; primary = t('navRideTo', { stop: esc(step.alightStop.stopName) }); secondary = guidedRideText(step); actionLabel = t('navIGotOff');
+    icon = 'bus'; primary = t('navRideTo', { stop: esc(step.alightStop.stopName) }); secondary = guidedRideText(step); actionLabel = t('navIGotOff');
   } else if (step.type === 'ARRIVED') {
-    icon = '🎉'; primary = t('navArrivedTitle'); secondary = t('navArrivedSub');
+    icon = 'check-circle'; primary = t('navArrivedTitle'); secondary = t('navArrivedSub');
   }
   const n = guided.steps.length;
   let dots = '';
@@ -3726,7 +3705,7 @@ function guidedRenderBanner() {
   const nextBtn = arrived ? '' : '<button class="g-btn primary" onclick="event.stopPropagation();guidedAdvance()">' + actionLabel + '</button>';
   const prevScroll = el.querySelector('.g-detail')?.scrollTop || 0;   // keep list position across live re-renders
   el.innerHTML =
-    '<div class="g-top"><span class="g-icon">' + icon + '</span>'
+    '<div class="g-top"><span class="g-icon' + (step.type === 'ARRIVED' ? ' done' : '') + '">' + ic(icon) + '</span>'
     + '<div class="g-instr"><div class="g-primary">' + primary + '</div><div class="g-secondary">' + secondary + '</div></div></div>'
     + etaLine
     + detailHtml
@@ -3787,12 +3766,12 @@ function renderNearbyList(stops){
     const routes=stopToRoutes.get(s.stopId)||[];
     const rn=[...new Set(routes.map(r=>r.routeCode))].join(', ')||'—';
     const div=document.createElement('div');div.className='nearby-stop';div.dataset.stopId=s.stopId;
-    div.innerHTML='<div class="ns-header"><span class="ns-dist">'+s.meters+'m</span><div><div class="ns-name">'+esc(s.stopName)+' <span style="color:#374151;font-size:.62rem">#'+s.stopId+'</span></div><div class="ns-tags">'+rn+'</div></div></div>'
+    div.innerHTML='<div class="ns-header"><span class="ns-dist">'+s.meters+'m</span><div><div class="ns-name">'+esc(s.stopName)+' <span class="ns-id">#'+s.stopId+'</span></div><div class="ns-tags">'+rn+'</div></div></div>'
       +'<div class="ns-body" id="sb-'+s.stopId+'">'
       +  '<div class="ns-actions">'
-      +    '<button class="ns-view-btn ns-go-btn" onclick="event.stopPropagation();useStopAs(\''+s.stopId+'\',\'dest\')">'+t('goToStop')+'</button>'
-      +    '<button class="ns-view-btn" onclick="event.stopPropagation();useStopAs(\''+s.stopId+'\',\'origin\')">'+t('fromStop')+'</button>'
-      +    '<button class="ns-view-btn" onclick="event.stopPropagation();viewStopInDuraklar(\''+s.stopId+'\')">'+t('openInDuraklar')+'</button>'
+      +    '<button class="ns-view-btn ns-go-btn" onclick="event.stopPropagation();useStopAs(\''+s.stopId+'\',\'dest\')">'+ic('flag','sm')+t('goToStop')+'</button>'
+      +    '<button class="ns-view-btn" onclick="event.stopPropagation();useStopAs(\''+s.stopId+'\',\'origin\')">'+ic('pin','sm')+t('fromStop')+'</button>'
+      +    '<button class="ns-view-btn" onclick="event.stopPropagation();viewStopInDuraklar(\''+s.stopId+'\')">'+ic('stop','sm')+t('openInDuraklar')+'</button>'
       +  '</div>'
       +  '<div class="ns-buses"><span class="loading-spin"></span>'+t('loadingShort')+'</div>'
       +'</div>';
@@ -3845,7 +3824,7 @@ function renderStopBuses(stopId,rows){
     const hex=e.routeColor.replace('#','').padStart(6,'0');
     const badge='<span class="bus-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+esc(e.routeCode)+'</span>';
     const n=st.mins,dot=n>=99999?'dot-grey':n<=5?'dot-blue':n<=15?'dot-green':n<=30?'dot-yellow':'dot-orange';
-    return '<div class="bus-row">'+badge+'<div class="bus-info"><div>'+esc(e.headSign)+'</div>'+(st.plate?'<div class="bus-dir">🚌 '+esc(st.plate)+'</div>':'')+'</div><div class="bus-dot '+dot+'"></div><span class="bus-away">'+esc(st.text)+'</span></div>';
+    return '<div class="bus-row">'+badge+'<div class="bus-info"><div>'+esc(e.headSign)+'</div>'+(st.plate?'<div class="bus-dir">'+ic('bus','sm')+esc(st.plate)+'</div>':'')+'</div><div class="bus-dot '+dot+'"></div><span class="bus-away">'+esc(st.text)+'</span></div>';
   }).join('');
 }
 
@@ -4163,7 +4142,7 @@ function _msLocalMatches(q) {
 function _msRowHtml(row, i) {
   return '<div class="ms-row" role="option" id="ms-opt-' + i + '" aria-selected="false"'
        +      ' onclick="event.stopPropagation();pickMapSearchRow(' + i + ')">'
-       +   '<div class="ms-ico">' + esc(String(row.icon || '📍')) + '</div>'
+       +   '<div class="ms-ico">' + (row.kind === 'stop' ? ic('stop') : row.kind === 'saved' ? ic('star') : esc(String(row.icon || '📍'))) + '</div>'
        +   '<div class="ms-txt">'
        +     '<div class="ms-name">' + esc(row.name) + '</div>'
        +     (row.detail ? '<div class="ms-sub">' + esc(row.detail) + '</div>' : '')
@@ -4338,13 +4317,13 @@ function _renderPlaceCard() {
   card.innerHTML =
       '<div class="msc-head">'
     +   '<div class="msc-name">' + esc(p.name) + '</div>'
-    +   '<button class="msc-close" onclick="event.stopPropagation();closeSearchPlace()" title="' + esc(t('msClose')) + '">✕</button>'
+    +   '<button class="msc-close" onclick="event.stopPropagation();closeSearchPlace()" title="' + esc(t('msClose')) + '">' + ic('x') + '</button>'
     + '</div>'
     + '<div class="msc-sub">' + sub + '</div>'
     + '<div class="msc-actions">'
-    +   '<button class="msc-btn origin" onclick="event.stopPropagation();useSearchPlace(\'origin\')">' + t('msSetOrigin') + '</button>'
-    +   '<button class="msc-btn dest" onclick="event.stopPropagation();useSearchPlace(\'dest\')">' + t('msSetDest') + '</button>'
-    +   (p.stopId ? '<button class="msc-btn" onclick="event.stopPropagation();viewStopInDuraklar(\'' + p.stopId + '\')">' + t('msOpenStop') + '</button>' : '')
+    +   '<button class="msc-btn origin" onclick="event.stopPropagation();useSearchPlace(\'origin\')">' + ic('pin','sm') + t('msSetOrigin') + '</button>'
+    +   '<button class="msc-btn dest" onclick="event.stopPropagation();useSearchPlace(\'dest\')">' + ic('flag','sm') + t('msSetDest') + '</button>'
+    +   (p.stopId ? '<button class="msc-btn" onclick="event.stopPropagation();viewStopInDuraklar(\'' + p.stopId + '\')">' + ic('stop','sm') + t('msOpenStop') + '</button>' : '')
     + '</div>';
   card.classList.add('open');
 }

@@ -901,6 +901,65 @@
     .slider-reset:hover { color: #f59e0b; border-color: #f59e0b; }
     html[data-theme="light"] .slider-reset { border-color: #e5e7eb; color: #6b7280; }
     html[data-theme="light"] .slider-reset:hover { color: #1d4ed8; border-color: #2563eb; }
+    /* ── Live buses ── */
+    .sd-route-live {
+      background: #1f2937; color: #7eb3f7; border: 1px solid #2d3548;
+      border-radius: 6px; padding: 4px 9px; font-size: .72rem; font-weight: 700;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
+    }
+    .sd-route-live:hover { background: #252d40; color: #fff; border-color: #4a90d9; }
+    html[data-theme="light"] .sd-route-live { background: #f3f4f6; color: #2563eb; border-color: #e5e7eb; }
+    html[data-theme="light"] .sd-route-live:hover { background: #e5e7eb; color: #1d4ed8; border-color: #2563eb; }
+    .p-live-badge {
+      display: inline-block; padding: 2px 7px; border-radius: 4px;
+      background: #2a0f12; color: #f87171; border: 1px solid #5b1f25;
+      font-size: .62rem; font-weight: 700; white-space: nowrap;
+    }
+    html[data-theme="light"] .p-live-badge { background: #fee2e2; color: #dc2626; border-color: #fca5a5; }
+    .bus-chip { display: inline-block; background: #1a2744; color: #7eb3f7; border-radius: 4px; padding: 2px 5px; font-size: .68rem; font-weight: 600; margin: 2px 2px 0 0; }
+    .bus-chip.muted { background: #1e2235; color: #4a5568; }
+    html[data-theme="light"] .bus-chip { background: #dbeafe; color: #1e40af; }
+    html[data-theme="light"] .bus-chip.muted { background: #f3f4f6; color: #6b7280; }
+    .live-row { display: flex; align-items: center; gap: 7px; padding: 5px 0; border-bottom: 1px solid #1e2235; font-size: .78rem; }
+    .live-row:last-child { border-bottom: none; }
+    .live-eta { font-weight: 700; font-size: .78rem; white-space: nowrap; }
+    html[data-theme="light"] .live-row { border-bottom-color: #e5e7eb; }
+    .tl-dot.bus    { background: #ef4444; border-color: #ef4444; width: 10px; height: 10px; left: -18px; animation: pulse 1.5s infinite; }
+    .tl-badge.bus  { background: #2d1206; color: #f87171; }
+    html[data-theme="light"] .tl-badge.bus { background: #fee2e2; color: #dc2626; }
+    /* Track panel */
+    .track-back  { background: none; border: none; color: #7eb3f7; font-size: .8rem; cursor: pointer; padding: 0; }
+    .track-dirs  { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+    .track-dir-btn {
+      flex: 1; padding: 7px 8px; border: 1.5px solid #252d40; border-radius: 7px;
+      background: #141621; color: #6b7a99; font-size: .74rem; font-weight: 700;
+      cursor: pointer; text-align: center; transition: all .15s; min-width: 0;
+    }
+    .track-dir-btn.active { background: #1a2744; color: #a8d4ff; border-color: #4a90d9; }
+    .track-bus-list { margin-top: 4px; }
+    .track-bus-row  { display: flex; align-items: center; gap: 7px; padding: 6px 0; border-bottom: 1px solid #1e2235; font-size: .78rem; }
+    .track-bus-row:last-child { border-bottom: none; }
+    .track-refresh  { font-size: .65rem; color: #4a5568; margin-top: 8px; }
+    html[data-theme="light"] .track-back { color: #2563eb; }
+    html[data-theme="light"] .track-dir-btn { background: #f3f4f6; color: #6b7280; border-color: #e5e7eb; }
+    html[data-theme="light"] .track-dir-btn.active { background: #dbeafe; color: #1e40af; border-color: #2563eb; }
+    html[data-theme="light"] .track-bus-row { border-bottom-color: #e5e7eb; }
+    /* Live button on schedule cards */
+    .sched-track-btn {
+      display: flex; align-items: center; gap: 4px;
+      padding: 4px 9px; border-radius: 5px; border: 1px solid #1a3660;
+      background: #0f1d33; color: #7eb3f7; font-size: .68rem; font-weight: 700;
+      cursor: pointer; flex-shrink: 0; transition: background .15s, border-color .15s;
+      white-space: nowrap;
+    }
+    .sched-track-btn:hover { background: #1a2f50; border-color: #4a90d9; }
+    html[data-theme="light"] .sched-track-btn { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
+    html[data-theme="light"] .sched-track-btn:hover { background: #bfdbfe; border-color: #2563eb; }
+    /* A line's official timetable, at the foot of its card */
+    .sched-line-links { padding: 4px 2px 2px; }
+    .sched-line-pdf { font-size: .7rem; font-weight: 700; color: #7eb3f7; text-decoration: none; }
+    .sched-line-pdf:hover { text-decoration: underline; }
+    html[data-theme="light"] .sched-line-pdf { color: #2563eb; }
   </style>
 </head>
 <body>
@@ -929,7 +988,7 @@
   <div id="onboarding-card">
     <div class="ob-icon"><img src="icons/web-app-manifest-192x192.png" alt="Çanakkale Hat & Sefer" style="width:72px;height:72px;border-radius:18px"></div>
     <div class="ob-title">Çanakkale Hat & Sefer</div>
-    <div class="ob-sub" data-i18n="obSub">Çanakkale otobüs seferlerini görün, rotanızı planlayın ve otobüsün durağınıza ne zaman geleceğini öğrenin.</div>
+    <div class="ob-sub" data-i18n="obSub">Çanakkale otobüslerini canlı takip edin, rotanızı planlayın ve otobüsün durağınıza ne zaman geleceğini öğrenin.</div>
     <div class="ob-langs">
       <button class="lang-btn" data-lang-opt="tr" onclick="setLang('tr')"><span class="flag flag-tr"></span>Türkçe</button>
       <button class="lang-btn" data-lang-opt="en" onclick="setLang('en')"><span class="flag flag-gb"></span>English</button>

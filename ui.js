@@ -15,7 +15,8 @@ import {
   GUIDED_ARRIVE_M, GUIDED_BOARDED_M, MAP_BOUNDS, MAX_NEAR_STOPS, MAX_WAIT_MIN, MINS_PER_STOP,
   SETTINGS_DEFAULTS, STR, TAXI_TARIFF, TRANSFER_CROSS_ROAD_M,
   TRANSFER_ETA_TOLERANCE_MIN, TRANSFER_PENALTY_MIN, TRANSFER_WALK_MAX_M, VALHALLA_HOST,
-  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer,
+  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS,
+  liveEnabled, fetchLiveLines, liveBusesOnPath, liveApproaching, _liveMinsTo, lastBusRunning,
   _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
   _untilClock, _waitFromTimes, findSchedEntry, guidedStepMet, haversine, movedPast,
   pickSchedDir, routeSliceCoords, schedCodeNorm, schedTripsForPath, schedDepartures, scheduleForDay,
@@ -169,8 +170,9 @@ function renderScheduleHealth() {
   const message = document.createElement('div');
   message.textContent = t('schedHealth' + health[0].toUpperCase() + health.slice(1));
   element.appendChild(message);
-  const sources = [{ label:t('schedCurrentSources'), url:'https://ulasim.canakkale.bel.tr/rehber/hatlar-otobus-saatleri/' },
-    ...(Array.isArray(scheduleStatus?.sources) ? scheduleStatus.sources : [])];
+  // The municipality's lines page, then whichever sources failed their check.
+  const sources = [{ label:t('schedCurrentSources'), url:'https://ulasim.canakkale.bel.tr/hatlar' },
+    ...(Array.isArray(scheduleStatus?.sources) ? scheduleStatus.sources.filter(s => s.state !== 'ok') : [])];
   for (const source of sources) {
     if (!/^https?:\/\//i.test(source.url || '')) continue;
     const link = document.createElement('a');
@@ -412,13 +414,14 @@ function renderRouteCards(routeMap, panelId, isToday) {
       ? (remaining > 0 ? t('schedRemaining',{n:remaining}) : t('schedNoneLeft'))
       : t('schedTotal',{n:(d0.length + d1.length)});
 
-    // Look up kentkart display name and color using the route code prefix.
-    // Express PDF entries ("… EKSPRES") map only to the kentkart express variant
-    // ("11K-E", "Ç3EKS", "ÇT3E"), never to the regular route.
+    // The line's color and code. The site's timetables carry the line's own
+    // code; older PDF-parsed ones a name that starts with it, where express
+    // entries ("… EKSPRES") map only to Kentkart's express variant ("11K-E",
+    // "Ç3EKS", "ÇT3E"), never to the regular route.
     const pdfCode    = code.split(/\s+/)[0]; // e.g. "Ç1", "Ç11K", "Ç960"
     const baseCode   = pdfCode.replace(/^Ç(?=\d)/, '').toUpperCase(); // "11K"
-    const isExpress  = /EKSPRES/i.test(name);
-    const ktRoute    = kentkartRouteMap && (isExpress
+    const isExpress  = !entry.code && /EKSPRES/i.test(name);
+    const ktRoute    = kentkartRouteMap && (entry.code ? kentkartRouteMap.get(entry.code.toUpperCase()) : isExpress
       ? [...kentkartRouteMap.values()].find(r => expressBase(r.displayRouteCode) === schedCodeNorm(pdfCode))
       : kentkartRouteMap.get(pdfCode.toUpperCase()) || kentkartRouteMap.get(baseCode));
     const hexColor   = ktRoute?.routeColor?.replace('#','').padStart(6,'0') || '252d40';
@@ -426,11 +429,18 @@ function renderRouteCards(routeMap, panelId, isToday) {
       const r=parseInt(hexColor.slice(0,2),16), g=parseInt(hexColor.slice(2,4),16), b=parseInt(hexColor.slice(4,6),16);
       return (r*299+g*587+b*114)/1000 > 145 ? '#000' : '#fff';
     })();
-    const displayCode = ktRoute?.displayRouteCode || (isExpress ? baseCode + '-E' : pdfCode);
-    // Use PDF-parsed name so routes with the same code (e.g. Ç11K KEPEZ vs Ç11K DARDANOS)
-    // are always distinguishable; strip the leading route-code token to avoid duplication.
-    const pdfDest    = name.replace(/^[A-ZÇŞĞÜÖİ0-9]+\s*/i, '').trim();
+    const displayCode = entry.code || ktRoute?.displayRouteCode || (isExpress ? baseCode + '-E' : pdfCode);
+    // The line's name; a PDF-parsed one starts with the route-code token, so
+    // strip it to avoid duplication.
+    const pdfDest    = entry.code ? name : name.replace(/^[A-ZÇŞĞÜÖİ0-9]+\s*/i, '').trim();
     const displayName = esc(pdfDest || name);
+    // Live tracker for the line, when live positions are available.
+    const liveBtn = liveEnabled() && getPathCache().some(pe => pe.path.displayRouteCode === displayCode)
+      ? '<button class="sched-track-btn" onclick="event.stopPropagation();trackRoute(\'' + esc(displayCode) + '\')">'
+        + '<span style="font-size:.8rem;line-height:1">🚌</span>' + t('canli') + '</button>' : '';
+    // The municipality's printable timetable for this line and day.
+    const pdfBtn = /^https?:\/\//i.test(entry.url || '')
+      ? '<a class="sched-line-pdf" href="' + esc(entry.url) + '" target="_blank" rel="noopener noreferrer" title="' + esc(t('schedOpenPdfTitle')) + '">📄 ' + esc(t('schedOpenPdf')) + '</a>' : '';
 
     const card = document.createElement('div');
     card.className = 'route-card';
@@ -443,10 +453,11 @@ function renderRouteCards(routeMap, panelId, isToday) {
         '</div>' +
         '<div style="display:flex;align-items:center;gap:6px;flex-shrink:0;margin-left:6px">' +
           '<span class="rc-meta">' + metaText + '</span>' +
+          liveBtn +
           '<span class="rc-chevron">▼</span>' +
         '</div>' +
       '</div>' +
-      '<div class="route-card-body">' + body + '</div>';
+      '<div class="route-card-body">' + body + (pdfBtn ? '<div class="sched-line-links">' + pdfBtn + '</div>' : '') + '</div>';
     cont.appendChild(card);
     shown++;
   }
@@ -476,11 +487,21 @@ function highlightNextTimes() {
 }
 
 // Today's card headers: runs left, or — once every departure has left — whether
-// the last bus is still on the road by the schedule, marking its departure chip.
-// Runs on tab open and every minute (highlightNextTimes).
+// the last bus is still on the road (live when the live feed answers, else by
+// the schedule), marking its departure chip. Runs on tab open and every minute
+// (highlightNextTimes).
+const _lastBusLive = new Map(); // "code|dir" → { at, buses } — one live answer per minute
+function _lastBusLiveFor(p) {
+  const k = p.displayRouteCode + '|' + p.direction, hit = _lastBusLive.get(k);
+  if (hit && Date.now() - hit.at < 55000) return hit.buses;
+  const buses = fetchLiveLines([p.slug]).then(m => liveBusesOnPath(p, m.get(p.slug))?.filter(b => b.onRoute) ?? null);
+  _lastBusLive.set(k, { at: Date.now(), buses });
+  return buses;
+}
+let _todayCardsGen = 0;
 function updateTodayCards(panel) {
   if (!document.getElementById('scr-schedule')?.classList.contains('active')) return;
-  const now = _schedNow();
+  const gen = ++_todayCardsGen, now = _schedNow();
   for (const card of panel.querySelectorAll('.route-card')) {
     const entry = schedTodayRoutes[card.dataset.code], meta = card.querySelector('.rc-meta');
     if (!entry || !meta) continue;
@@ -491,10 +512,17 @@ function updateTodayCards(panel) {
       .filter(p => findSchedEntry(schedTodayRoutes, p.displayRouteCode) === entry);
     const onRoad = lastTripsOnRoad(entry, paths, now);
     if (!onRoad.length) continue;
-    meta.textContent = t('schedLastBusOnRoad');
-    for (const o of onRoad)
-      card.querySelector((o.dir ? '.dir-section[data-dir="' + o.dir + '"] ' : '') + '.time-chip[data-time="' + o.time + '"]')
-        ?.classList.add('active-bus');
+    const mark = running => {
+      if (!running.length) return;
+      meta.textContent = t('schedLastBusOnRoad');
+      for (const o of running)
+        card.querySelector((o.dir ? '.dir-section[data-dir="' + o.dir + '"] ' : '') + '.time-chip[data-time="' + o.time + '"]')
+          ?.classList.add('active-bus');
+    };
+    if (!liveEnabled()) { mark(onRoad.filter(o => o.onSchedule)); continue; }
+    Promise.all(onRoad.map(o => _lastBusLiveFor(o.path))).then(lists => {
+      if (gen === _todayCardsGen) mark(onRoad.filter((o, i) => lastBusRunning(o, lists[i])));
+    });
   }
 }
 
@@ -1352,6 +1380,7 @@ function renderStopDetail() {
              +     '<div class="sd-route-name">' + esc(head) + '</div>'
              +     '<div class="sd-route-status">'+t('loadingShort')+'</div>'
              +   '</div>'
+             +   (liveEnabled() ? '<button class="sd-route-live" onclick="trackRoute(\'' + esc(r.routeCode) + '\',\'' + esc(r.direction || '0') + '\')">' + t('liveBtn') + '</button>' : '')
              + '</div>';
       }).join('')
     : '<div class="ss-empty">'+t('noRoutesThisStop')+'</div>';
@@ -1413,21 +1442,63 @@ function nextBusAtStop(code, dir, stopId) {
 const nextBusText = nx => nx === undefined ? t('noActiveBus') : nx === null ? t('noRunsToday')
   : nx.mins <= 0 ? t('busAtStopNow', { time: nx.time }) : t('busAtStopIn', { n: nx.mins, time: nx.time });
 
-// Stop detail: each route direction's next bus here, soonest first.
+// ── Live buses for UI rows ──
+const pathOf = (code, dir) => getPathCache().find(pe => pe.path.displayRouteCode === code && String(pe.path.direction) === String(dir))?.path || null;
+// Live buses of these paths, aligned with them: [buses[] | null]. null = live
+// unknown (off, offline, failed): callers show the timetable.
+async function liveFor(paths) {
+  if (!liveEnabled() || !paths.length) return paths.map(() => null);
+  const lines = await fetchLiveLines(paths.map(p => p?.slug));
+  return paths.map(p => p ? liveBusesOnPath(p, lines.get(p.slug) ?? null) : null);
+}
+// One route direction at a stop: a live bus there or on its way, else the
+// next scheduled bus. { text, klass, mins (sort key), plate }.
+function stopRowStatus(code, dir, stopId, buses) {
+  const p = pathOf(code, dir), st = p?.busStopList || [], i = st.findIndex(s => s.stopId === stopId);
+  if (buses && i >= 0) {
+    const here = buses.filter(b => b.onRoute && b.stopIdx === i && b.atStop);
+    if (here.length) return { text: t('statusArrived', { n: here.length }), klass: 'live-at', mins: 0, plate: here[0].busLabel };
+    const a = liveApproaching(st, buses, i)[0];
+    if (a) {
+      const m = Math.max(1, Math.round(a.minsAway));
+      return { text: t('statusApproaching', { n: a.stopsAway, m }), klass: a.stopsAway <= 2 ? 'live-near' : a.stopsAway <= 5 ? 'live-mid' : 'live-far', mins: m, plate: a.busLabel, live: true };
+    }
+  }
+  const nx = nextBusAtStop(code, dir, stopId);
+  return { text: nextBusText(nx), klass: nx?.mins <= 5 ? 'live-near' : '', mins: nx ? nx.mins : 99999 };
+}
+
+// Stop detail: each route direction's next bus here, soonest first — live
+// where a bus is on its way, else the timetable. Refreshes while open.
+let _stopDetailTimer = null, _stopDetailGen = 0;
 function loadStopDetailBuses(stopId, uniqRoutes) {
-  const meta = [];
-  uniqRoutes.forEach((r, i) => {
-    const row = document.getElementById('sd-route-' + i);
-    const statusEl = row?.querySelector('.sd-route-status');
-    if (!statusEl) return;
-    const nx = nextBusAtStop(r.routeCode, r.direction, stopId);
-    statusEl.textContent = nextBusText(nx);
-    statusEl.className = 'sd-route-status' + (nx?.mins <= 5 ? ' live-near' : '');
-    meta.push({ row, sortKey: nx ? nx.mins : 99999, originalIndex: i });
+  clearTimeout(_stopDetailTimer);
+  const gen = ++_stopDetailGen;
+  const paint = lists => {
+    const meta = [];
+    uniqRoutes.forEach((r, i) => {
+      const row = document.getElementById('sd-route-' + i);
+      const statusEl = row?.querySelector('.sd-route-status');
+      if (!statusEl) return;
+      const st = stopRowStatus(r.routeCode, r.direction, stopId, lists?.[i]);
+      statusEl.textContent = st.text;
+      statusEl.className = 'sd-route-status' + (st.klass ? ' ' + st.klass : '');
+      meta.push({ row, sortKey: st.mins, originalIndex: i });
+    });
+    meta.sort((a, b) => a.sortKey - b.sortKey || a.originalIndex - b.originalIndex);
+    const parent = meta[0]?.row?.parentNode;
+    if (parent) for (const { row } of meta) parent.appendChild(row);
+  };
+  paint(null);
+  if (!liveEnabled()) return;
+  liveFor(uniqRoutes.map(r => pathOf(r.routeCode, r.direction))).then(lists => {
+    if (gen !== _stopDetailGen || stopDetailId !== stopId) return;
+    paint(lists);
+    _stopDetailTimer = setTimeout(() => {
+      if (gen === _stopDetailGen && stopDetailId === stopId && !document.hidden
+          && document.getElementById('scr-stops')?.classList.contains('active')) loadStopDetailBuses(stopId, uniqRoutes);
+    }, LIVE_REFRESH_MS);
   });
-  meta.sort((a, b) => a.sortKey - b.sortKey || a.originalIndex - b.originalIndex);
-  const parent = meta[0]?.row?.parentNode;
-  if (parent) for (const { row } of meta) parent.appendChild(row);
 }
 
 function showStopOnPlanner(stopId) {
@@ -1494,7 +1565,25 @@ const mkPinIcon = (color) => L.divIcon({
   className: '', iconSize: [28,38], iconAnchor: [14,38], popupAnchor: [0,-38],
   html: '<svg viewBox="0 0 28 38" width="28" height="38"><path d="M14 0C6.27 0 0 6.27 0 14c0 10.5 14 24 14 24S28 24.5 28 14C28 6.27 21.73 0 14 0z" fill="'+color+'"/><circle cx="14" cy="14" r="6" fill="#fff" opacity=".9"/></svg>'
 });
-
+const mkBusIcon = (hex, brg, label) => {
+  // 30px bus circle anchored at the bus position; a heading arrow orbits it,
+  // and an optional plate/label hangs below (outside the anchor box).
+  const arrow = brg == null ? '' :
+    '<div style="position:absolute;inset:0;transform-origin:15px 29px;transform:rotate('+Number(brg).toFixed(0)+'deg);pointer-events:none">'+
+      '<div style="position:absolute;top:0;left:50%;margin-left:-7px;width:0;height:0;border:7px solid transparent;border-bottom-color:#'+hex+';filter:drop-shadow(0 1px 2px rgba(0,0,0,.6))"></div>'+
+    '</div>';
+  const lbl = label ?
+    '<div style="position:absolute;top:42px;left:50%;transform:translateX(-50%);white-space:nowrap;padding:1px 6px;border-radius:7px;background:#'+hex+';color:'+textOnHex(hex)+';border:1.5px solid rgba(255,255,255,.3);box-shadow:0 1px 4px rgba(0,0,0,.6);font:700 10px/1.2 system-ui;pointer-events:none">'+esc(label)+'</div>' : '';
+  return L.divIcon({
+    className: '',
+    iconSize: [30,44], iconAnchor: [15,29], popupAnchor: [0,-30],
+    html:
+      '<div style="position:relative;width:30px;height:44px">'+arrow+
+        '<div style="position:absolute;top:14px;left:0;width:30px;height:30px;border-radius:50%;background:#'+hex+';border:2px solid rgba(255,255,255,.3);box-shadow:0 1px 5px rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font-size:14px">🚌</div>'+
+        lbl+
+      '</div>'
+  });
+};
 
 // ── Driving route (Valhalla auto) — for the taxi estimate ────────────────────
 // Uses the SHORTEST-DISTANCE auto route, not the default time-optimal one. A
@@ -1860,8 +1949,9 @@ function resetPlanner() {
   originClick = destClick = originStop = destStop = null;
   selectedMatch = null; currentMatches = []; tripMatch = null; currentTaxi = null;
   if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+  closeTrackPanel(false);
   // Clear map
-  clearDrawn(); showNetworkStops();
+  clearDrawn(); clearBuses(); showNetworkStops();
   // Reset UI
   document.getElementById('results').innerHTML = '';
   document.getElementById('results').style.display = '';
@@ -2045,10 +2135,10 @@ function setMode(m){
   document.getElementById('stopPanel').style.display=isStop?'':'none';
   document.getElementById('originCard').style.display='none';
   document.getElementById('destCard').style.display='none';
-  // X (reset) enabled whenever there's something to clear or exit: a plan in progress or the stops browser
+  // X (reset) enabled whenever there's something to clear or exit: a plan in progress, the stops browser or the live tracker
   const rb = document.getElementById('btnReset');
   const hasPlan = !!(originStop || destStop);
-  rb.disabled = !(hasPlan || isStop);
+  rb.disabled = !(hasPlan || isStop || !!trackTimer);
   rb.style.color = rb.disabled ? '#4a5568' : '#ef4444';
   renderRecentDests();
   // GPS FAB: only show when picking origin
@@ -2196,6 +2286,7 @@ const _nextPaint = () => new Promise(r => requestAnimationFrame(() => requestAni
 
 async function findRoutes(){
   const gen = ++_findGen;
+  closeTrackPanel(false);
   _clearTripDeepLinkFromUrl(); // a fresh plan supersedes any restored share link
   clearDrawn();showNetworkStops();
   _showPlannerSpinner(t('calcRoutes'));
@@ -2215,6 +2306,7 @@ async function findRoutes(){
       arriveByMins: arriveActive() ? arriveByMins : null,
       walkCache: { get: _walkDistGet, set: _walkDistSet },
       isCancelled: () => gen !== _findGen,    // same generation semantics as before
+      live: !planningAhead(),                 // live positions only describe "now"
     }),
     fetchDrivingRoute({ lat: originClick.lat, lng: originClick.lng }, { lat: destClick.lat, lng: destClick.lng }),
   ]);
@@ -2247,7 +2339,7 @@ async function findRoutes(){
   setHint(trips.relaxed ? base + ' ' + t('walksTooLong') : base, trips.relaxed);
   renderPlannerResults(trips.list); selectPlannerMatch(trips.list[0]);
   expandPanel(trips.list.length);
-  if (refreshTimer) clearInterval(refreshTimer); refreshTimer = setInterval(refreshTripDetail, 30000);
+  _startPlannerTimer();
 }
 
 
@@ -2279,10 +2371,11 @@ function renderPlannerResults(matches){
       const totalRide = m.leg1.ride + m.leg1.wait + m.leg2.ride + m.leg2.wait;
       const longWalkChip = m._longWalk ? '<span class="p-longwalk-badge" title="'+t('longWalkTitle')+'">'+t('longWalk')+'</span>' : '';
       const lastBusChip = m._lastBus ? '<span class="p-lastbus-badge" title="'+t('lastBusTitle')+'">'+t('lastBus')+'</span>' : '';
+      const liveChip = m.leg1._live ? '<span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>' : '';
       c.innerHTML =
         '<div class="p-route-top">'
         + '<span class="p-multileg-badge">'+t('oneTransfer')+'</span>'
-        + longWalkChip + lastBusChip
+        + liveChip + longWalkChip + lastBusChip
         + '<span class="p-route-badge" style="background:#'+h1+';color:'+textOnHex(h1)+'">'+esc(m.leg1.path.displayRouteCode)+'</span>'
         + '<span class="p-leg-arrow">→</span>'
         + '<span class="p-route-badge" style="background:#'+h2+';color:'+textOnHex(h2)+'">'+esc(m.leg2.path.displayRouteCode)+'</span>'
@@ -2299,8 +2392,14 @@ function renderPlannerResults(matches){
       const hex=(m.route.routeColor||'aaaaaa').replace('#','').padStart(6,'0');
       const longWalkChip = m._longWalk ? '<span class="p-longwalk-badge" title="'+t('longWalkTitle')+'">'+t('longWalk')+'</span>' : '';
       const lastBusChip = m._lastBus ? '<span class="p-lastbus-badge" title="'+t('lastBusTitle')+'">'+t('lastBus')+'</span>' : '';
-      c.innerHTML='<div class="p-route-top"><span class="p-route-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+m.path.displayRouteCode+'</span><span class="p-route-name">'+esc(m.route.name||m.path.headSign)+'</span>'+longWalkChip+lastBusChip+'<span class="p-route-eta">~'+m._eta+' '+t('min')+'</span></div>'
+      const liveChip = m._live ? '<span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>' : '';
+      // Live buses still heading to your board stop, soonest first.
+      const st = m.path.busStopList || [], bIdx = st.findIndex(s => s.stopId === m.board.stopId);
+      const busChips = (bIdx >= 0 && !planningAhead() ? liveApproaching(st, m.buses || [], bIdx) : []).slice(0,3)
+        .map(b=>'<span class="bus-chip">🚌 '+esc(b.busLabel||t('activeShort'))+' · ~'+Math.max(1,Math.round(b.minsAway))+' '+t('min')+'</span>').join('');
+      c.innerHTML='<div class="p-route-top"><span class="p-route-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+esc(m.path.displayRouteCode)+'</span><span class="p-route-name">'+esc(m.route.name||m.path.headSign)+'</span>'+liveChip+longWalkChip+lastBusChip+'<span class="p-route-eta">~'+m._eta+' '+t('min')+'</span></div>'
         +'<div class="p-route-meta">'+t('metaDirect',{n:m.sc})+'</div>'
+        +(busChips ? '<div class="p-bus-chips">'+busChips+'</div>' : '')
         +leaveLine
         +'<div style="font-size:.7rem;color:#4a90d9;margin-top:2px">🟦 <b>'+esc(m.board.stopName)+'</b> <span style="color:#4a5568">('+fmtDist(m.walkB)+')</span></div>'
         +'<div style="font-size:.7rem;color:#22c55e">🟩 <b>'+esc(m.alight.stopName)+'</b> <span style="color:#4a5568">('+fmtDist(m.walkA)+')</span></div>';
@@ -2337,7 +2436,7 @@ function showTaxiRoute() {
   selectedMatch = null; tripMatch = null;
   document.querySelectorAll('.p-route-card').forEach(c => c.classList.remove('active'));
   document.querySelector('.p-taxi-card')?.classList.add('active');
-  clearDrawn(); hideNetworkStops();
+  clearDrawn(); clearBuses(); hideNetworkStops();
   // origin/dest pins (originMarker/destMarker) persist on the map already.
   const line = L.polyline(currentTaxi.coords, { color: '#eab308', weight: 5, opacity: .9 }).addTo(window._map);
   drawnLayers.push(line);
@@ -2366,7 +2465,7 @@ function selectPlannerMatch(m, fitMap = true){
     [...document.getElementById('results').querySelectorAll('.p-route-card')]
       .find(c=>c.querySelector('.p-route-badge')?.textContent===m.path.displayRouteCode&&c.innerHTML.includes(m.path.headSign))?.classList.add('active');
   }
-  clearDrawn();hideNetworkStops();
+  clearDrawn();clearBuses();hideNetworkStops();
 
   // Shared walk generation counter — both branches use _drawWalk and need the
   // same race-safety semantics so an in-flight OSRM fetch for a previous trip
@@ -2405,7 +2504,7 @@ function selectPlannerMatch(m, fitMap = true){
     });
   }
 
-  if (m.isMultiLeg) { _selectMultiLeg(m, fitMap, _drawWalk); return; }
+  if (m.isMultiLeg) { _selectMultiLeg(m, fitMap, _drawWalk); if (liveEnabled() && !planningAhead()) refreshBuses(); return; }
 
   const ROUTE_COLOR = 'f59e0b'; // always yellow
   const pts=(m.path.pointList||[]).map(p=>[parseFloat(p.lat),parseFloat(p.lng)]);
@@ -2447,6 +2546,8 @@ function selectPlannerMatch(m, fitMap = true){
       .on('click', () => openStopOnMap(s.stopId))
       .addTo(window._map));
   }
+  drawBuses(m.buses || [], ROUTE_COLOR, m.path.displayRouteCode, m.path.busStopList);
+  if (liveEnabled() && !planningAhead()) refreshBuses();   // positions from planning time are stale
 }
 
 // Render a multi-leg trip on the map: leg-1 polyline, transfer walk, leg-2
@@ -2505,6 +2606,10 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
   drawLegStops(m.leg1.path, m.leg1.board, m.leg1.alight, HEX_L1, false);
   drawLegStops(m.leg2.path, m.leg2.board, m.leg2.alight, HEX_L2, m.leg2.transferWalkM === 0);
 
+  // Live buses for both legs (the second call keeps the first's markers).
+  drawBuses(m.leg1.buses || [], HEX_L1, m.leg1.path.displayRouteCode, m.leg1.path.busStopList);
+  drawBuses(m.leg2.buses || [], HEX_L2, m.leg2.path.displayRouteCode, m.leg2.path.busStopList, true);
+
   if (fitMap) {
     const bounds = L.latLngBounds([]);
     pts1.forEach(p => bounds.extend(p));
@@ -2519,6 +2624,213 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
 // then (skipMap: the map itself does not change).
 function refreshTripDetail(){
   if(tripMatch&&!(guided&&guided.active)&&document.getElementById('scr-planner')?.classList.contains('active'))showTripDetail(tripMatch,false,true);
+}
+
+// ── Live bus markers ─────────────────────────────────────────────────────────
+let busMarkers = [];
+function bearing(lat1, lng1, lat2, lng2) {
+  const r = Math.PI / 180;
+  const φ1 = lat1 * r, φ2 = lat2 * r, Δλ = (lng2 - lng1) * r;
+  const y = Math.sin(Δλ) * Math.cos(φ2);
+  const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+// Popup HTML for a live bus on a path: line, plate, last/next stop.
+function busPopup(b, code, stops) {
+  const cur = b.onRoute && b.stopIdx >= 0 ? stops?.[b.stopIdx] : null;
+  const next = b.onRoute && b.stopIdx >= 0 ? stops?.[b.stopIdx + 1] : null;
+  let html = '<b>'+esc(code||'')+'</b>';
+  if (b.busLabel) html += ' · '+esc(b.busLabel);
+  if (b.accessible) html += ' <span title="'+t('popupAccessible')+'">♿</span>';
+  if (cur)  html += '<br><span style="color:#7eb3f7">'+t('popupNow')+'</span> '+esc(cur.stopName);
+  if (next) html += '<br><span style="color:#22c55e">'+t('popupNext')+'</span> '+esc(next.stopName);
+  return html;
+}
+// Heading for the marker arrow: the vehicle's own, else toward its next stop.
+function busHeading(b, stops) {
+  if (b.heading != null && isFinite(b.heading)) return b.heading;
+  const next = b.stopIdx >= 0 ? stops?.[b.stopIdx + 1] : null;
+  if (!next) return null;
+  const la = parseFloat(next.lat), lo = parseFloat(next.lng);
+  return Math.abs(b.lat - la) > 1e-6 || Math.abs(b.lng - lo) > 1e-6 ? bearing(b.lat, b.lng, la, lo) : null;
+}
+function drawBuses(buses, hex, code, stops, noClear) {
+  if (!noClear) clearBuses();
+  if (!window._map) return;
+  for (const b of buses || []) {
+    if (!b.onRoute || !isFinite(b.lat) || !isFinite(b.lng)) continue;
+    busMarkers.push(L.marker([b.lat, b.lng], { icon: mkBusIcon(hex, busHeading(b, stops), b.busLabel || ''), zIndexOffset: 2000 })
+      .bindPopup(busPopup(b, code, stops)).addTo(window._map));
+  }
+}
+function clearBuses(){ if (window._map) busMarkers.forEach(l => window._map.removeLayer(l)); busMarkers = []; }
+
+// Refetch the selected trip's live buses, redraw them and the open detail.
+let _refreshBusesGen = 0;
+async function refreshBuses() {
+  const m = selectedMatch;
+  if (!m || planningAhead() || (guided && guided.active) || document.hidden
+      || !document.getElementById('scr-planner')?.classList.contains('active')) return;
+  const gen = ++_refreshBusesGen;
+  const legs = m.isMultiLeg ? [m.leg1, m.leg2] : [m];
+  const lists = await liveFor(legs.map(l => l.path));
+  if (gen !== _refreshBusesGen || selectedMatch !== m) return;
+  legs.forEach((l, i) => { l.buses = lists[i] || undefined; });
+  if (m.isMultiLeg) {
+    drawBuses(m.leg1.buses || [], 'f59e0b', m.leg1.path.displayRouteCode, m.leg1.path.busStopList);
+    drawBuses(m.leg2.buses || [], (m.leg2.route.routeColor || '4a7dc0').replace('#','').padStart(6,'0'), m.leg2.path.displayRouteCode, m.leg2.path.busStopList, true);
+  } else {
+    drawBuses(m.buses || [], (m.route.routeColor || '4a7dc0').replace('#','').padStart(6,'0'), m.path.displayRouteCode, m.path.busStopList);
+  }
+  if (tripMatch === m) refreshTripDetail();
+}
+// The planner's periodic tick: live positions every LIVE_REFRESH_MS when live
+// applies, else just the countdown of an open trip detail.
+function _plannerTick() { if (liveEnabled() && !planningAhead()) refreshBuses(); else refreshTripDetail(); }
+function _startPlannerTimer() {
+  if (refreshTimer) clearInterval(refreshTimer);
+  refreshTimer = setInterval(_plannerTick, liveEnabled() && !planningAhead() ? LIVE_REFRESH_MS : 30000);
+}
+
+// ── Route tracker (from the timetable tab and stop pages) ────────────────────
+let trackedPaths   = [];   // path-cache entries of the tracked line, one per direction
+let trackedPathIdx = 0;
+let trackTimer     = null;
+let _trackGen      = 0;
+
+async function trackRoute(code, dir) {
+  showScreen('planner');
+  const results = document.getElementById('results');
+  if (!getPathCache().length) {
+    results.style.display = '';
+    document.getElementById('stopPanel').style.display = 'none';
+    results.innerHTML = '<div style="padding:16px 4px;color:#4a5568;font-size:.82rem">'+t('routeDataLoading')+'</div>';
+    const ok = await new Promise(resolve => {
+      const deadline = Date.now() + 60000;
+      const iv = setInterval(() => {
+        if (getPathCache().length) { clearInterval(iv); resolve(true); }
+        else if (Date.now() > deadline) { clearInterval(iv); resolve(false); }
+      }, 300);
+    });
+    if (!ok) {
+      results.innerHTML = '<div style="padding:16px 4px;color:#ef4444;font-size:.82rem">'+t('routeDataFailed')+'</div>';
+      return;
+    }
+  }
+  trackedPaths = getPathCache().filter(pe => pe.path.displayRouteCode === code)
+    .sort((a, b) => Number(a.path.direction) - Number(b.path.direction));
+  if (!trackedPaths.length) {
+    results.innerHTML = '<div style="padding:16px 4px;color:#ef4444;font-size:.82rem">' + t('routeNotFound',{code:esc(code)}) + '</div>';
+    return;
+  }
+  const want = dir == null ? -1 : trackedPaths.findIndex(pe => String(pe.path.direction) === String(dir));
+  trackedPathIdx = want >= 0 ? want : 0;
+  if (trackTimer) clearInterval(trackTimer);
+  if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+  selectedMatch = null; tripMatch = null;
+
+  showTrackPanel();
+  const rb = document.getElementById('btnReset');
+  rb.disabled = false; rb.style.color = '#ef4444';
+  if (window._map) window._map.invalidateSize();
+  await selectTrackPath(trackedPathIdx);
+  trackTimer = setInterval(() => {
+    if (!document.hidden && document.getElementById('scr-planner')?.classList.contains('active')) selectTrackPath(trackedPathIdx, true);
+  }, LIVE_REFRESH_MS);
+}
+
+function showTrackPanel() {
+  const pe   = trackedPaths[0];
+  const hex  = (pe.route.routeColor || 'aaaaaa').replace('#', '').padStart(6, '0');
+  const cont = document.getElementById('results');
+  cont.style.display = '';
+  document.getElementById('stopPanel').style.display = 'none';
+  let html = '<div style="padding:10px 2px">';
+  html += '<div style="display:flex;align-items:center;gap:8px;margin-bottom:10px">';
+  html += '<button class="track-back" onclick="closeTrackPanel()">'+t('trackBack')+'</button>';
+  html += '<span class="p-route-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+esc(pe.path.displayRouteCode)+'</span>';
+  html += '<span style="font-weight:700;font-size:.88rem;flex:1">'+esc(pe.route.name||pe.path.headSign)+'</span>';
+  html += '<span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>';
+  html += '</div>';
+  html += '<div class="track-dirs">';
+  trackedPaths.forEach((p, i) => {
+    html += '<button class="track-dir-btn'+(i===trackedPathIdx?' active':'')+'" onclick="selectTrackPath('+i+')" id="tdb-'+i+'">'
+          + esc(p.path.headSign || t('dirN',{n:(i+1)})) + '</button>';
+  });
+  html += '</div>';
+  html += '<div class="track-bus-list" id="track-bus-list"><div style="color:#4a5568;font-size:.75rem;padding:4px 0">'+t('busesLoading')+'</div></div>';
+  html += '<div class="track-refresh" id="track-refresh"></div>';
+  html += '</div>';
+  cont.innerHTML = html;
+}
+
+async function selectTrackPath(idx, refreshOnly = false) {
+  if (!trackedPaths[idx]) return;
+  trackedPathIdx = idx;
+  const gen = ++_trackGen;
+  trackedPaths.forEach((_, i) => document.getElementById('tdb-'+i)?.classList.toggle('active', i === idx));
+  const pe  = trackedPaths[idx];
+  const hex = (pe.route.routeColor || '4a7dc0').replace('#', '').padStart(6, '0');
+  if (!refreshOnly) {
+    clearDrawn(); clearBuses(); hideNetworkStops();
+    const pts = (pe.path.pointList || []).map(p => [parseFloat(p.lat), parseFloat(p.lng)]);
+    if (pts.length) {
+      const l = L.polyline(pts, { color: '#'+hex, weight: 5, opacity: .9 }).addTo(window._map);
+      drawnLayers.push(l);
+      window._map.fitBounds(l.getBounds(), { padding: [40, 40] });
+    }
+    for (const s of (pe.path.busStopList || [])) {
+      drawnLayers.push(
+        L.marker([parseFloat(s.lat), parseFloat(s.lng)], { icon: mkStopIcon('#'+hex, 9), zIndexOffset: 200 })
+          .bindTooltip(s.stopName, { direction: 'top', offset: [0, -5] })
+          .on('click', () => openStopOnMap(s.stopId))
+          .addTo(window._map));
+    }
+  }
+  const [buses] = await liveFor([pe.path]);
+  if (gen !== _trackGen || !trackedPaths.length) return;
+  drawBuses(buses || [], hex, pe.path.displayRouteCode, pe.path.busStopList);
+  renderTrackBuses(buses, pe, hex);
+  const el = document.getElementById('track-refresh');
+  if (el) el.textContent = buses ? t('updatedJustNow', { time: new Date().toLocaleTimeString(lang() === 'en' ? 'en-GB' : 'tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) }) : '';
+}
+
+function renderTrackBuses(buses, pe, hex) {
+  const list = document.getElementById('track-bus-list');
+  if (!list) return;
+  const msg = txt => '<div style="color:#4a5568;font-size:.75rem;padding:4px 0">'+txt+'</div>';
+  if (!buses) { list.innerHTML = msg(t('liveFailed')); return; }
+  const stops = pe.path.busStopList || [];
+  const on = buses.filter(b => b.onRoute).sort((a, b) => (b.stopIdx + b.frac) - (a.stopIdx + a.frac));
+  if (!on.length) { list.innerHTML = msg(t('noActiveBuses')); return; }
+  const last = stops.length - 1;
+  list.innerHTML = on.map(b => {
+    const rem = Math.max(0, last - b.stopIdx);
+    const col = rem <= 3 ? '#ef4444' : rem <= 8 ? '#22c55e' : '#7eb3f7';
+    const where = stops[b.stopIdx]?.stopName || t('locUnknown');
+    return '<div class="track-bus-row" onclick="window._map&&window._map.setView(['+b.lat+','+b.lng+'],16)">'
+      + '<div class="bus-dot" style="background:#'+hex+';width:10px;height:10px;border-radius:50%;flex-shrink:0"></div>'
+      + '<div style="flex:1"><b>' + esc(b.busLabel || t('busWord')) + '</b>' + (b.accessible ? ' <span title="'+t('popupAccessible')+'">♿</span>' : '')
+      + '<div style="font-size:.68rem;color:#4a5568">' + (b.atStop ? t('atStopShort') + ' ' : '') + esc(where) + '</div></div>'
+      + '<span style="font-size:.72rem;font-weight:700;color:'+col+'">' + t('stopsLeft',{n:rem}) + '</span>'
+      + '</div>';
+  }).join('');
+}
+
+function closeTrackPanel(restore = true) {
+  const was = trackedPaths.length > 0;
+  if (trackTimer) { clearInterval(trackTimer); trackTimer = null; }
+  _trackGen++;
+  trackedPaths = [];
+  if (!was) return;
+  clearDrawn(); clearBuses(); showNetworkStops();
+  document.getElementById('results').innerHTML = '';
+  if (!restore) return;
+  setMode(mode);
+  // Back to the plan that was open before tracking, if any.
+  if (currentMatches.length && originClick && destClick) {
+    renderPlannerResults(currentMatches); selectPlannerMatch(currentMatches[0]); _startPlannerTimer();
+  } else setHint(t('hintClickStart'));
 }
 function clearDrawn(){drawnLayers.forEach(l=>window._map.removeLayer(l));drawnLayers=[];}
 function hideNetworkStops(){ if(networkStopLayer){ networkStopLayer._active=false; networkStopLayer.remove(); } }
@@ -2614,13 +2926,28 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     ? Math.round(_rideMins(stops, boardIdx, alightIdx, rideAt))
     : Math.round(m.sc * MINS_PER_STOP);
 
+  // ── Live buses (only when planning for now) ──────────────────────────────────
+  // A bus already at the board stop, ones on their way (soonest first) and ones
+  // riding between board and alight. Only a bus you can plausibly reach counts
+  // for the wait: one arriving up to REACH_GRACE_MIN before you still does.
+  const liveNow   = !planningAhead() && Array.isArray(m.buses);
+  const liveBuses = liveNow ? m.buses.filter(b => b.onRoute) : [];
+  const atStop    = boardIdx >= 0 ? liveBuses.filter(b => b.stopIdx === boardIdx && b.atStop) : [];
+  const approaching = boardIdx >= 0 ? liveApproaching(stops, liveBuses, boardIdx, nowMins) : [];
+  const onBoard   = (boardIdx >= 0 && alightIdx >= 0)
+    ? liveBuses.filter(b => b.stopIdx >= boardIdx && b.stopIdx < alightIdx && !(b.stopIdx === boardIdx && b.atStop))
+    : [];
+  const reachable = approaching.filter(b => b.minsAway >= walkToMins - REACH_GRACE_MIN);
+  const atStopReachable = atStop.length > 0 && walkToMins <= REACH_GRACE_MIN;
+  const liveWait  = atStopReachable ? 0 : reachable.length ? Math.max(0, Math.round(reachable[0].minsAway - walkToMins)) : Infinity;
+
   // ── Wait time ────────────────────────────────────────────────────────────────
   // Arrive-by trips already picked their bus backward from the deadline — show
   // its concrete leave/board/arrive clocks instead of a (meaningless) wait.
   // Keyed on the match itself (_leaveAt only exists on arrive-planned trips),
   // the same predicate the result cards use — never on transient global mode.
   const arriveMode = m._leaveAt != null;
-  let waitMins = 0, waitLabel = '', waitDetail = '';
+  let waitMins = 0, waitLabel = '', waitDetail = '', waitIsLive = false;
   if (arriveMode) {
     waitMins   = 0;
     // Label with the caught trip's printed departure (what the schedule chips
@@ -2630,6 +2957,17 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     const caught = trips.find(trip => Math.abs(trip.mins + travelToBoard - m._boardAt) < 1e-6);
     waitLabel  = t('waitDepart', { time: caught ? caught.time : _fmtSched(m._boardAt - travelToBoard) });
     waitDetail = t('leaveAtArriveAt', { leave: _fmtSched(m._leaveAt), arrive: _fmtSched(m._arriveAt) });
+  } else if (atStopReachable) {
+    waitMins   = 0;
+    waitLabel  = t('waitBusArrived');
+    waitDetail = atStop[0].busLabel || '';
+    waitIsLive = true;
+  } else if (liveWait < Infinity && (!nextDep || liveWait <= Math.round(nextDep.boardMins - atStopMins))) {
+    // Live only ever lowers the wait: a later live bus defers to the timetable.
+    waitMins   = liveWait;
+    waitLabel  = t('waitLive');
+    waitDetail = t('busAwayDetail', { plate: reachable[0].busLabel || t('activeShort'), n: reachable[0].stopsAway });
+    waitIsLive = true;
   } else if (nextDep) {
     waitMins   = Math.max(0, Math.round(nextDep.boardMins - atStopMins));
     waitLabel  = nextDep.tomorrow ? t('waitDepartTomorrow',{time:nextDep.time}) : t('waitDepart',{time:nextDep.time});
@@ -2642,7 +2980,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   // Last-bus notice: when the caught departure is the day's final one. In
   // arrive-by mode the planner already knows (its bus ≠ the next one from now).
   const isLastSeferDetail = arriveMode ? !!m._lastBus
-    : !!(nextDep && !nextDep.tomorrow && nextDep.trip === trips[trips.length - 1]);
+    : !waitIsLive && !!(nextDep && !nextDep.tomorrow && nextDep.trip === trips[trips.length - 1]);
 
   const totalMins = walkToMins + waitMins + rideMins + walkFromMins;
   // Snapshot for async OSRM correction — _updateTripWalk patches this card
@@ -2686,7 +3024,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
         + '</div>';
 
   // Wait
-  const waitCol = '#f59e0b';
+  const waitCol = atStopReachable ? '#3b82f6' : waitIsLive ? '#22c55e' : '#f59e0b';
   html += '<div class="journey-step">'
         +   '<span class="journey-icon">⏱</span>'
         +   '<span class="journey-time" style="color:'+waitCol+'">'+(waitMins === 0 ? t('nowWord') : '~'+waitMins+' '+t('min'))+'</span>'
@@ -2720,6 +3058,27 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
         + '</div>';
   html += '</div>';
 
+  // ── Incoming buses (live) ────────────────────────────────────────────────
+  if (atStop.length || approaching.length) {
+    html += '<div class="trip-section">';
+    html += '<div class="trip-section-title">'+t('incomingBuses')+' <span class="p-live-badge">'+t('live')+'</span></div>';
+    atStop.forEach(b => {
+      html += '<div class="live-row"><div class="bus-dot dot-blue" style="width:10px;height:10px"></div>'
+            + '<div style="flex:1"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'+(b.accessible ? ' <span title="'+t('popupAccessible')+'">♿</span>' : '')+'</div>'
+            + '<span class="live-eta" style="color:#3b82f6">'+t('busArrivedExcl')+'</span></div>';
+    });
+    approaching.slice(0, 4).forEach(b => {
+      const dot = b.stopsAway <= 2 ? 'dot-blue' : b.stopsAway <= 5 ? 'dot-green' : 'dot-yellow';
+      const col = b.stopsAway <= 2 ? '#3b82f6' : b.stopsAway <= 5 ? '#22c55e' : '#f59e0b';
+      const late = b.minsAway < walkToMins - REACH_GRACE_MIN;
+      html += '<div class="live-row'+(late ? ' muted' : '')+'"><div class="bus-dot '+dot+'" style="width:10px;height:10px"></div>'
+            + '<div style="flex:1"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'+(b.accessible ? ' <span title="'+t('popupAccessible')+'">♿</span>' : '')
+            + '<div style="font-size:.68rem;color:#4a5568">'+t('stopsAwayText',{n:b.stopsAway})+'</div></div>'
+            + '<span class="live-eta" style="color:'+col+'">~'+Math.max(1, Math.round(b.minsAway))+' '+t('min')+'</span></div>';
+    });
+    html += '</div>';
+  }
+
   // ── Scheduled times ──────────────────────────────────────────────────────
   if (nextTimes.length) {
     html += '<div class="trip-section">';
@@ -2729,21 +3088,39 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     html += '</div></div>';
   }
 
+  // ── Buses riding the route (between board and alight) ────────────────────
+  if (onBoard.length) {
+    html += '<div class="trip-section">';
+    html += '<div class="trip-section-title">'+t('activeOnRoute')+'</div>';
+    onBoard.forEach(b => {
+      const rem = alightIdx - b.stopIdx;
+      html += '<div class="live-row"><div class="bus-dot dot-orange" style="width:10px;height:10px"></div>'
+            + '<div style="flex:1"><b>'+esc(b.busLabel||t('activeShort'))+'</b>'
+            + '<div style="font-size:.68rem;color:#4a5568">'+t('stopsLeft',{n:rem})+'</div></div>'
+            + '<span class="live-eta" style="color:#ef4444">~'+Math.max(1, Math.round(_liveMinsTo(stops, b, alightIdx, nowMins)))+' '+t('min')+'</span></div>';
+    });
+    html += '</div>';
+  }
+
   // ── Stop timeline ────────────────────────────────────────────────────────────
   if (tripStops.length > 1) {
+    // Live buses by the stop they last passed (timeline 🚌 markers).
+    const busAtIdx = new Set(liveBuses.map(b => b.stopIdx));
     html += '<div class="trip-section">';
     html += '<div class="trip-section-title">'+t('routeStops')+'</div>';
     html += '<div class="tl"><div class="tl-line"></div>';
-    tripStops.forEach(s => {
+    tripStops.forEach((s, k) => {
       const isBoard  = s.stopId === m.board.stopId;
       const isAlight = s.stopId === m.alight.stopId;
-      const dotCls   = isBoard ? 'board' : isAlight ? 'alight' : '';
+      const hasBus   = busAtIdx.has(boardIdx + k);
+      const dotCls   = isBoard ? 'board' : isAlight ? 'alight' : hasBus ? 'bus' : '';
       html += '<div class="tl-item">'
             +   '<div class="tl-dot '+dotCls+'"></div>'
             +   '<span class="tl-name">'+esc(s.stopName)+'</span>'
             +   '<span class="tl-id">#'+s.stopId+'</span>';
       if (isBoard)  html += ' <span class="tl-badge board">'+t('tlBoard')+'</span>';
       if (isAlight) html += ' <span class="tl-badge alight">'+t('tlAlight')+'</span>';
+      if (hasBus) html += ' <span class="tl-badge bus">🚌</span>';
       html += '</div>';
     });
     html += '</div></div>';
@@ -2751,9 +3128,23 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
 
   // ── Show in results panel ────────────────────────────────────────────────────
   const cont = document.getElementById('results');
+  // Keep the reader's place across the live refresh re-render.
+  const prevScroll = cont.firstElementChild?.scrollTop || 0;
   cont.innerHTML = '<div style="padding:12px 2px;overflow-y:auto;height:100%">' + html + '</div>';
+  if (skipMap && prevScroll) cont.firstElementChild.scrollTop = prevScroll;
   document.getElementById('stopPanel').style.display = 'none';
   cont.style.display = '';
+}
+
+// One line naming the nearest live bus heading to a leg's board stop.
+function _legLiveLine(leg) {
+  if (planningAhead() || !Array.isArray(leg.buses)) return '';
+  const st = leg.path.busStopList || [], i = st.findIndex(s => s.stopId === leg.board.stopId);
+  if (i < 0) return '';
+  const here = leg.buses.find(b => b.onRoute && b.stopIdx === i && b.atStop);
+  if (here) return '<div class="journey-detail" style="color:#3b82f6">🚌 '+esc(here.busLabel||t('activeShort'))+' · '+t('busArrivedExcl')+'</div>';
+  const a = liveApproaching(st, leg.buses, i)[0];
+  return a ? '<div class="journey-detail" style="color:#22c55e">🚌 '+t('busAwayDetail',{plate:esc(a.busLabel||t('activeShort')),n:a.stopsAway})+' · ~'+Math.max(1,Math.round(a.minsAway))+' '+t('min')+'</div>' : '';
 }
 
 function _showMultiLegTripDetail(m) {
@@ -2812,8 +3203,10 @@ function _showMultiLegTripDetail(m) {
   html += '<div class="journey-step">'
         +   '<span class="p-route-badge" style="background:#'+h1+';color:'+textOnHex(h1)+'">'+esc(m.leg1.path.displayRouteCode)+'</span>'
         +   '<div style="flex:1">'
-        +     '<div class="journey-main">'+t('mlLeg1Main',{wait:m.leg1.wait,ride:m.leg1.ride})+'</div>'
+        +     '<div class="journey-main">'+t('mlLeg1Main',{wait:m.leg1.wait,ride:m.leg1.ride})
+        +       (m.leg1._live ? ' <span class="p-live-badge" title="'+t('liveTitle')+'">'+t('live')+'</span>' : '')+'</div>'
         +     '<div class="journey-detail">'+t('mlLegDetail',{sc:m.leg1.sc,from:esc(m.leg1.board.stopName),to:esc(m.leg1.alight.stopName)})+'</div>'
+        +     _legLiveLine(m.leg1)
         +   '</div>'
         + '</div>';
 
@@ -2909,7 +3302,7 @@ function startGuidedTrip(m) {
   }
   startLiveLocation();
   guidedWakeLock();
-  guided.timer = setInterval(guidedTick, 15000);
+  guided.timer = setInterval(guidedTick, LIVE_REFRESH_MS);
   guidedEnterStep();
 }
 
@@ -2931,10 +3324,11 @@ function endGuidedTrip(returnToDetail = true) {
     // Exit to the trip LIST with a CLEAN map. Do NOT auto-redraw the full trip
     // overview — for a transfer it draws both entire bus lines + three walks,
     // which looked like a mess on End. The user can re-tap a card to see it.
-    clearDrawn(); hideNetworkStops();
+    clearDrawn(); clearBuses(); hideNetworkStops();
     tripMatch = null; selectedMatch = null;
     if (typeof renderPlannerResults === 'function' && currentMatches && currentMatches.length) {
       renderPlannerResults(currentMatches);
+      _startPlannerTimer();
     }
   }
 }
@@ -2979,10 +3373,50 @@ function onGuidedPosition(lat, lng) {
   else if (guided._armed) { guidedAdvance(); return; }
   guidedRenderBanner();   // refresh live ETA as they move
 }
-// Every 15s: refresh the banner's countdown and ETA, which run on the clock.
-function guidedTick() {
+// Every LIVE_REFRESH_MS: refresh the banner's countdown and ETA, and on a
+// wait or ride step the live buses of that line (drawn on the map; a bus
+// reaching your stop sounds the alert once).
+async function guidedTick() {
   if (!guided.active) return;
-  if (guided.steps[guided.idx].type !== 'ARRIVED') guidedRenderBanner();
+  const step = guided.steps[guided.idx];
+  if (step.type === 'ARRIVED') return;
+  if ((step.type === 'WAIT' || step.type === 'RIDE') && liveEnabled() && !guided.fetching) {
+    guided.fetching = true;
+    try {
+      const [buses] = await liveFor([step.path]);
+      if (!guided.active || step !== guided.steps[guided.idx]) return;
+      step.buses = buses || undefined;
+      guidedDrawBuses(step);
+      const bi = step.stops.findIndex(s => s.stopId === step.boardId);
+      if (step.type === 'WAIT' && buses && bi >= 0 && !step._busAlerted
+          && buses.some(b => b.onRoute && b.stopIdx === bi && b.atStop)) { step._busAlerted = true; guidedAlert(); }
+    } catch {} finally { guided.fetching = false; }
+  }
+  if (guided.active && step === guided.steps[guided.idx]) guidedRenderBanner();
+}
+// The current segment's live buses, in guided.group (replaced every tick).
+function guidedDrawBuses(step) {
+  if (!guided.group) return;
+  const old = [];
+  guided.group.eachLayer(l => { if (l.options && l.options._gbus) old.push(l); });
+  old.forEach(l => guided.group.removeLayer(l));
+  const hex = (step.route && step.route.routeColor || 'f59e0b').replace('#', '').padStart(6, '0');
+  for (const b of (step.buses || [])) {
+    if (!b.onRoute || !isFinite(b.lat) || !isFinite(b.lng)) continue;
+    guided.group.addLayer(L.marker([b.lat, b.lng], { icon: mkBusIcon(hex, busHeading(b, step.stops), b.busLabel || ''), zIndexOffset: 2000, _gbus: true })
+      .bindPopup(busPopup(b, step.path.displayRouteCode, step.stops)));
+  }
+}
+// The soonest live bus you can catch at a wait step's board stop:
+// { mins, bus, here } or null (live off/unknown, or none catchable).
+function _gLiveWait(step) {
+  if (!Array.isArray(step.buses)) return null;
+  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
+  if (bi < 0) return null;
+  const here = step.buses.find(b => b.onRoute && b.stopIdx === bi && b.atStop);
+  if (here) return { mins: 0, bus: here, here: true };
+  const a = liveApproaching(step.stops, step.buses, bi)[0];
+  return a ? { mins: Math.max(0, a.minsAway), bus: a, here: false } : null;
 }
 
 // Strip the map down to base tiles + live dot + our (empty) group. Bumps the
@@ -3005,7 +3439,7 @@ function guidedWipeMap() {
   // longer on the map, and the card stays open offering to route to it. Every
   // future map-clearing path gets this for free instead of having to remember.
   closeSearchPlace();
-  drawnLayers.length = 0; hideNetworkStops();
+  drawnLayers.length = 0; busMarkers.length = 0; hideNetworkStops();
 }
 function drawGuidedStep(step) {
   if (!guided.group) return;
@@ -3131,7 +3565,9 @@ function guidedETA() {
       if (cur && lastUserPos && s.to) total += haversine(lastUserPos.lat, lastUserPos.lng, s.to.lat, s.to.lng) / SETTINGS.walkSpeedMpm;
       else total += s.walkMins || 0;
     } else if (s.type === 'WAIT') {
-      total += Math.max(0, _gSchedWait(s, nowMin + total).mins);
+      // Live only lowers the wait (never past the timetable's next bus).
+      const sched = Math.max(0, _gSchedWait(s, nowMin + total).mins), lv = cur ? _gLiveWait(s) : null;
+      total += lv && lv.mins < sched ? lv.mins : sched;
     } else if (s.type === 'RIDE') {
       if (cur) {
         const r = _gRideIdx(s), pace = _gPace(r.cur, (s.rideMins || 0) / Math.max(1, r.ai - r.bi) || MINS_PER_STOP);
@@ -3150,9 +3586,29 @@ function guidedEtaHtml() {
   if (e.mins <= 1) return '<div class="g-eta due"><span class="lbl">' + t('navEtaTitle') + '</span><span class="val">' + t('navEtaNow') + '</span></div>';
   return '<div class="g-eta"><span class="lbl">' + t('navEtaTitle') + '</span><span class="val">' + t('navEtaArrive', { time: e.time, mins: e.mins }) + '</span></div>';
 }
-// WAIT detail: the scheduled departures.
+// WAIT detail: live buses heading here, then the scheduled departures.
 function guidedWaitDetail(step) {
   let html = '';
+  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
+  if (Array.isArray(step.buses) && bi >= 0) {
+    const here = step.buses.filter(b => b.onRoute && b.stopIdx === bi && b.atStop);
+    const appr = liveApproaching(step.stops, step.buses, bi).slice(0, 4);
+    if (here.length || appr.length) {
+      html += '<div class="trip-section"><div class="trip-section-title">' + t('incomingBuses') + ' <span class="p-live-badge">' + t('live') + '</span></div>';
+      here.forEach(b => {
+        html += '<div class="live-row"><div class="bus-dot dot-blue" style="width:10px;height:10px"></div>'
+          + '<div style="flex:1"><b>' + esc(b.busLabel || t('activeShort')) + '</b></div>'
+          + '<span class="live-eta" style="color:#3b82f6">' + t('busArrivedExcl') + '</span></div>';
+      });
+      appr.forEach(b => {
+        html += '<div class="live-row"><div class="bus-dot ' + (b.stopsAway <= 2 ? 'dot-blue' : b.stopsAway <= 5 ? 'dot-green' : 'dot-yellow') + '" style="width:10px;height:10px"></div>'
+          + '<div style="flex:1"><b>' + esc(b.busLabel || t('activeShort')) + '</b>'
+          + '<div style="font-size:.68rem;color:#4a5568">' + t('stopsAwayText', { n: b.stopsAway }) + '</div></div>'
+          + '<span class="live-eta" style="color:#22c55e">~' + Math.max(1, Math.round(b.minsAway)) + ' ' + t('min') + '</span></div>';
+      });
+      html += '</div>';
+    }
+  }
   const chips = _nextTimes(_gSchedTimes(step).map(trip => trip.time), 6);   // soonest 6 departures, wrap-aware
   if (chips.length) {
     html += '<div class="trip-section"><div class="trip-section-title">' + t('schedTimes') + ' <span style="font-weight:400;opacity:.6">' + t('schedApprox') + '</span></div><div class="dep-chips">';
@@ -3165,15 +3621,17 @@ function guidedWaitDetail(step) {
 function guidedRideDetail(step) {
   const { bi, ai, cur } = _gRideIdx(step);
   if (bi < 0 || ai <= bi) return '';
+  const busAt = new Set((step.buses || []).filter(b => b.onRoute).map(b => b.stopIdx));
   let html = '<div class="trip-section"><div class="trip-section-title">' + t('routeStops') + '</div><div class="tl"><div class="tl-line"></div>';
   for (let i = bi; i <= ai; i++) {
     const s = step.stops[i];
-    const isBoard = i === bi, isAlight = i === ai, isCur = i === cur;
-    const dotCls = isBoard ? 'board' : isAlight ? 'alight' : isCur ? 'cur' : '';
+    const isBoard = i === bi, isAlight = i === ai, isCur = i === cur, hasBus = busAt.has(i);
+    const dotCls = isBoard ? 'board' : isAlight ? 'alight' : isCur ? 'cur' : hasBus ? 'bus' : '';
     html += '<div class="tl-item' + (isCur ? ' cur' : '') + '"><div class="tl-dot ' + dotCls + '"></div>'
       + '<span class="tl-name">' + esc(s.stopName) + '</span><span class="tl-id">#' + s.stopId + '</span>';
     if (isBoard) html += ' <span class="tl-badge board">' + t('tlBoard') + '</span>';
     if (isAlight) html += ' <span class="tl-badge alight">' + t('tlAlight') + '</span>';
+    if (hasBus && !isBoard && !isAlight) html += ' <span class="tl-badge bus">🚌</span>';
     html += '</div>';
   }
   return html + '</div></div>';
@@ -3181,6 +3639,9 @@ function guidedRideDetail(step) {
 
 // ── Banner ──
 function guidedWaitText(step) {
+  const lv = _gLiveWait(step);
+  if (lv && lv.here) return t('navBusHere');
+  if (lv) return t('navBusApproaching', { n: lv.bus.stopsAway }) + ' · ~' + Math.max(1, Math.round(lv.mins)) + ' ' + t('min');
   const now = _schedNow();   // service-day frame, matches the trips' minutes
   const travel = _travelToStopMins(step.stops.find(s => s.stopId === step.boardId) || step.boardStop, now);
   for (const trip of _gSchedTimes(step)) {
@@ -3334,22 +3795,24 @@ function viewStopInDuraklar(stopId){
   pushRecentStop(stopId);
   showScreen('stops');
 }
-// Nearby stop card: each route direction's next scheduled bus here, soonest first.
+// Nearby stop card: each route direction's next bus here — live where a bus
+// is on its way, else the timetable — soonest first.
 function fetchStopBuses(stopId){
   const entries=stopToRoutes.get(stopId)||[];const seen=new Set();
-  const rows=entries.filter(e=>{const k=e.routeCode+':'+e.direction;if(seen.has(k))return false;seen.add(k);return true;})
-    .map(e=>({entry:e,next:nextBusAtStop(e.routeCode,e.direction,stopId)}))
-    .sort((a,b)=>(a.next?a.next.mins:99999)-(b.next?b.next.mins:99999));
-  renderStopBuses(stopId,rows);
+  const uniq=entries.filter(e=>{const k=e.routeCode+':'+e.direction;if(seen.has(k))return false;seen.add(k);return true;});
+  const rowsFor=lists=>uniq.map((e,i)=>({entry:e,st:stopRowStatus(e.routeCode,e.direction,stopId,lists?.[i])}))
+    .sort((a,b)=>a.st.mins-b.st.mins);
+  renderStopBuses(stopId,rowsFor(null));
+  if(liveEnabled())liveFor(uniq.map(e=>pathOf(e.routeCode,e.direction))).then(lists=>renderStopBuses(stopId,rowsFor(lists)));
 }
 function renderStopBuses(stopId,rows){
   const body=document.querySelector('#sb-'+stopId+' .ns-buses');if(!body)return;
   if(!rows.length){body.innerHTML='<div class="no-bus">'+t('noLinesFound')+'</div>';return;}
-  body.innerHTML=rows.map(({entry:e,next})=>{
+  body.innerHTML=rows.map(({entry:e,st})=>{
     const hex=e.routeColor.replace('#','').padStart(6,'0');
-    const badge='<span class="bus-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+e.routeCode+'</span>';
-    const n=next?.mins,dot=n==null?'dot-grey':n<=5?'dot-blue':n<=15?'dot-green':n<=30?'dot-yellow':'dot-orange';
-    return '<div class="bus-row">'+badge+'<div class="bus-info"><div>'+esc(e.headSign)+'</div></div><div class="bus-dot '+dot+'"></div><span class="bus-away">'+nextBusText(next)+'</span></div>';
+    const badge='<span class="bus-badge" style="background:#'+hex+';color:'+textOnHex(hex)+'">'+esc(e.routeCode)+'</span>';
+    const n=st.mins,dot=n>=99999?'dot-grey':n<=5?'dot-blue':n<=15?'dot-green':n<=30?'dot-yellow':'dot-orange';
+    return '<div class="bus-row">'+badge+'<div class="bus-info"><div>'+esc(e.headSign)+'</div>'+(st.plate?'<div class="bus-dir">🚌 '+esc(st.plate)+'</div>':'')+'</div><div class="bus-dot '+dot+'"></div><span class="bus-away">'+esc(st.text)+'</span></div>';
   }).join('');
 }
 
@@ -3910,12 +4373,12 @@ document.addEventListener('click', e => {
 // which also forbids passing a bare identifier as a handler argument.
 Object.assign(window, {
 applyAppUpdate, applyCustomTime, clearBookmarksData, clearRecentsData, closeStopDetail,
-  closeTripDetail, deleteBookmark, dismissOnboarding, downloadOfflineMap,
+  closeTrackPanel, closeTripDetail, deleteBookmark, dismissOnboarding, downloadOfflineMap,
   endGuidedTrip, guidedAdvance, guidedBack, guidedRecenter, openCustomTime, openStopDetail,
   removeRecentDest, renderStopsList, requestNearbyOnce, resetOnboarding, resetPlanner,
-  resetWalkRadius, resetWalkSpeed, saveLocationBookmark, setLang, setMode, setPlanMode, setPlanOffset,
+  resetWalkRadius, resetWalkSpeed, saveLocationBookmark, selectTrackPath, setLang, setMode, setPlanMode, setPlanOffset,
   setTheme, shareStop, shareTrip, showScreen, showStopOnPlanner, startGuidedTrip, swapOD,
-  toggleBmDropdown, toggleFavStop, togglePanelExpand, togglePlanTime, useBookmark, useGPS,
+  toggleBmDropdown, toggleFavStop, togglePanelExpand, togglePlanTime, trackRoute, useBookmark, useGPS,
   useRecentDest, useStopAs, viewStopInDuraklar,
   // map place search
   clearMapSearch, closeSearchPlace, onMapSearchFocus, onMapSearchInput, onMapSearchKey,

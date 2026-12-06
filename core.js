@@ -91,7 +91,9 @@ export function scheduleForDay(schedules, today) {
   // unreadable supplement changes. Keep the affected day's data unavailable.
   if (overrides.some(s => s.unavailable)) return { ...base, routes:{}, unavailable:true, appliedOverrides:overrides };
   const routes = { ...base.routes };
-  const identity = (name, route) => schedCodeNorm((route.name || name).split(/\s+/)[0]) +
+  // The site's timetables carry the line's code; older PDF-parsed ones only
+  // a name that starts with it.
+  const identity = (name, route) => route.code ?? schedCodeNorm((route.name || name).split(/\s+/)[0]) +
     (/EKSPRES/i.test(route.name || name) ? '-E' : '');
   for (const override of overrides) for (const [name, route] of Object.entries(override.routes || {})) {
     const id = identity(name, route);
@@ -130,7 +132,7 @@ export const STR = {
   tr: {
     // ── App / onboarding ──
     appName: 'Çanakkale Hat & Sefer',
-    obSub: 'Çanakkale otobüs seferlerini görün, rotanızı planlayın ve otobüsün durağınıza ne zaman geleceğini öğrenin.',
+    obSub: 'Çanakkale otobüslerini canlı takip edin, rotanızı planlayın ve otobüsün durağınıza ne zaman geleceğini öğrenin.',
     obSched: '📅 Saatlere<br>Bak',
     obPlan: '🗺 Rota<br>Bul',
     // ── Planner controls ──
@@ -165,7 +167,7 @@ export const STR = {
     metaDirect: '{n} durak arası',
     transferWalkParen: '({dist} aktarma yürüyüşü)',
     sameStopParen: '(aynı durakta)',
-    noActiveBus: 'Aktif araç yok', 
+    noActiveBus: 'Aktif araç yok', activeShort: 'aktif', live: '🔴 canlı', liveTitle: 'Canlı otobüs konumuna göre',
     taxiTitle: 'Taksi', taxiSub: '{km} km · ~{min} dk',
     tipYou: 'Konumunuz', tipDest: 'Hedefiniz', nearest: '(en yakın)',
     outOfBounds: 'Bu konum Çanakkale sınırlarının dışında. Lütfen haritadan bir nokta seçin.',
@@ -186,7 +188,7 @@ export const STR = {
     journeySummary: 'Yolculuk Özeti',
     startTrip: 'Yola Çık', startTripPlanAhead: 'Adım adım yol tarifi yalnızca “şimdi” için. Saati sıfırla.',
     navWalkTo: '{stop} durağına yürü', navWalkToDest: 'Hedefe yürü', navWalkSecondary: 'Yaklaşık {mins} dk yürüyüş',
-    navWaitAt: '{stop} durağında bekle', 
+    navWaitAt: '{stop} durağında bekle', navBusHere: 'Otobüs durakta — bin!', navBusApproaching: 'Otobüs {n} durak ötede',
     navNextDep: '{time} kalkışlı sefer · ~{mins} dk', navNoSchedule: 'Sefer bilgisi yok',
     navRideTo: '{stop} durağına kadar git', navStopsLeft: '{n} durak kaldı', navGetOffNow: 'Sıradaki durakta in!', navOnBus: 'Otobüstesin',
     navTransferWalk: 'Aktarma: {stop} durağına yürü', navTransferSame: 'Aktarma: aynı durakta ({stop}) bekle', navTransferSameSub: 'Yürümene gerek yok',
@@ -195,7 +197,16 @@ export const STR = {
     stepWalk: 'yürüyüş', boardingPoint: 'Biniş noktası', alightPoint: 'İniş noktası',
     waitDepart: '{time} kalkışı', waitDepartTomorrow: 'Yarın {time} kalkışı',
     arrivesAt: 'Durağa ~{time}\'de gelir', arrivesAtTomorrow: 'Durağa ~{time}\'de gelir (yarın)',
-    schedUnknown: 'Program bilinmiyor', 
+    schedUnknown: 'Program bilinmiyor', waitBusArrived: 'Otobüs durağa geldi', waitLive: 'Canlı konum', noLive: 'Canlı konum yok',
+    incomingBuses: 'Biniş Noktasına Gelen Otobüsler', busArrivedExcl: 'Durağa geldi!', stopsAwayText: '{n} durak uzakta',
+    activeOnRoute: 'Güzergahta Aktif Otobüsler', stopsLeft: '{n} durak kaldı', busAwayDetail: '{plate} · {n} durak uzakta',
+    popupNow: 'Son durak:', popupNext: 'Sıradaki:', popupAccessible: '♿ Engelli erişimli',
+    routeNotFound: '{code} hattı bulunamadı.', dirN: 'Yön {n}', busesLoading: 'Otobüsler yükleniyor…',
+    updatedJustNow: 'Güncellendi: {time} · 15 sn’de bir yenilenir', noActiveBuses: 'Şu an bu yönde aktif otobüs yok.',
+    liveFailed: 'Canlı konumlar alınamadı. Tekrar denenecek.', locUnknown: 'Güzergah dışında', busWord: 'Otobüs',
+    routeDataLoading: 'Hat verileri yükleniyor…', routeDataFailed: 'Hat verileri yüklenemedi.',
+    atStopShort: 'Durakta', liveBtn: '🚌 Canlı', canli: 'Canlı', trackBack: '← Geri',
+    statusArrived: '🟢 Durakta ({n})', statusApproaching: '🚌 {n} durak uzakta · ~{m} dk', statusLiveOff: 'canlı',
     nowWord: 'Şimdi',
     rideStep: '{code} ile {sc} durak', ridePath: '{from} → {to}',
     totalEst: 'Toplam tahmini süre',
@@ -284,7 +295,7 @@ export const STR = {
     schedRemaining: '{n} sefer kaldı', schedNoneLeft: 'Sefer kalmadı', schedTotal: '{n} sefer', schedLastBusOnRoad: '🚌 Son otobüs yolda',
     schedNoneTodayLong: 'Bugün için sefer kalmadı.', schedNoneForDay: 'Bu gün tipi için sefer bulunamadı.',
     schedNoTimetableToday: 'Bugün için geçerli bir tarife yayımlanmadı. Diğer günlerin tarifelerine sekmelerden bakabilirsiniz.',
-    schedOpenPdf: 'PDF aç', schedOpenPdfTitle: 'Bu tarifenin ulasim.canakkale.bel.tr üzerindeki orijinal PDF’i',
+    schedOpenPdf: 'Belediye çizelgesi', schedOpenPdfTitle: 'ulasim.canakkale.bel.tr üzerindeki resmî sefer saatleri',
     schedHealthFailed: 'Bazı sefer tarifeleri güncellenemedi. Gösterilen saatler eski olabilir.',
     schedHealthOverdue: 'Seferler son 48 saatte doğrulanamadı. Saatleri belediyenin güncel tarifesinden kontrol edin.',
     schedHealthUnknown: 'Seferlerin güncelliği doğrulanamadı. Saatleri belediyenin güncel tarifesinden kontrol edin.',
@@ -296,7 +307,7 @@ export const STR = {
   },
   en: {
     appName: 'Çanakkale Hat & Sefer',
-    obSub: 'See Çanakkale bus timetables, plan your route, and find out when the bus reaches your stop.',
+    obSub: 'Track Çanakkale buses live, plan your route, and find out when the bus reaches your stop.',
     obSched: '📅 View<br>Schedules',
     obPlan: '🗺 Plan a<br>Route',
     btnOrigin: '📍 From', btnDest: '🏁 To', btnPlan: 'Plan',
@@ -329,7 +340,7 @@ export const STR = {
     metaDirect: '{n} stops',
     transferWalkParen: '({dist} transfer walk)',
     sameStopParen: '(same stop)',
-    noActiveBus: 'No active bus', 
+    noActiveBus: 'No active bus', activeShort: 'active', live: '🔴 live', liveTitle: 'Based on live bus position',
     taxiTitle: 'Taxi', taxiSub: '{km} km · ~{min} min',
     tipYou: 'Your location', tipDest: 'Your destination', nearest: '(nearest)',
     outOfBounds: 'This location is outside Çanakkale. Please pick a point on the map.',
@@ -350,7 +361,7 @@ export const STR = {
     journeySummary: 'Journey Summary',
     startTrip: 'Start Trip', startTripPlanAhead: 'Step-by-step guidance is for “now” only. Reset the time.',
     navWalkTo: 'Walk to {stop}', navWalkToDest: 'Walk to your destination', navWalkSecondary: 'About {mins} min walk',
-    navWaitAt: 'Wait at {stop}', 
+    navWaitAt: 'Wait at {stop}', navBusHere: 'Bus is at the stop — board!', navBusApproaching: 'Bus is {n} stops away',
     navNextDep: '{time} departure · ~{mins} min', navNoSchedule: 'No schedule info',
     navRideTo: 'Ride to {stop}', navStopsLeft: '{n} stops left', navGetOffNow: 'Get off at the next stop!', navOnBus: 'On the bus',
     navTransferWalk: 'Transfer: walk to {stop}', navTransferSame: 'Transfer: wait at the same stop ({stop})', navTransferSameSub: 'No walking needed',
@@ -359,7 +370,16 @@ export const STR = {
     stepWalk: 'walk', boardingPoint: 'Boarding point', alightPoint: 'Drop-off point',
     waitDepart: '{time} departure', waitDepartTomorrow: 'Tomorrow {time} departure',
     arrivesAt: 'Arrives at stop ~{time}', arrivesAtTomorrow: 'Arrives at stop ~{time} (tomorrow)',
-    schedUnknown: 'Schedule unknown', 
+    schedUnknown: 'Schedule unknown', waitBusArrived: 'Bus has arrived', waitLive: 'Live position', noLive: 'No live position',
+    incomingBuses: 'Buses Approaching the Boarding Stop', busArrivedExcl: 'At the stop!', stopsAwayText: '{n} stops away',
+    activeOnRoute: 'Active Buses on the Route', stopsLeft: '{n} stops left', busAwayDetail: '{plate} · {n} stops away',
+    popupNow: 'Last stop:', popupNext: 'Next:', popupAccessible: '♿ Wheelchair accessible',
+    routeNotFound: 'Line {code} not found.', dirN: 'Dir {n}', busesLoading: 'Loading buses…',
+    updatedJustNow: 'Updated: {time} · refreshes every 15 s', noActiveBuses: 'No active buses in this direction right now.',
+    liveFailed: 'Could not load live positions. Will retry.', locUnknown: 'Off the route', busWord: 'Bus',
+    routeDataLoading: 'Loading line data…', routeDataFailed: 'Could not load line data.',
+    atStopShort: 'At the stop', liveBtn: '🚌 Live', canli: 'Live', trackBack: '← Back',
+    statusArrived: '🟢 At the stop ({n})', statusApproaching: '🚌 {n} stops away · ~{m} min', statusLiveOff: 'live',
     nowWord: 'Now',
     rideStep: '{sc} stops on {code}', ridePath: '{from} → {to}',
     totalEst: 'Total estimated time',
@@ -446,7 +466,7 @@ export const STR = {
     schedRemaining: '{n} runs left', schedNoneLeft: 'No runs left', schedTotal: '{n} runs', schedLastBusOnRoad: '🚌 Last bus on the way',
     schedNoneTodayLong: 'No more runs today.', schedNoneForDay: 'No runs found for this day type.',
     schedNoTimetableToday: 'No timetable is published for today. The tabs show the timetables of other days.',
-    schedOpenPdf: 'Open PDF', schedOpenPdfTitle: 'The original PDF for this timetable on ulasim.canakkale.bel.tr',
+    schedOpenPdf: 'Official timetable', schedOpenPdfTitle: 'The official timetable on ulasim.canakkale.bel.tr',
     schedHealthFailed: 'Some timetables could not be updated. Displayed times may be outdated.',
     schedHealthOverdue: 'Timetables have not been verified in 48 hours. Check the current municipal timetable.',
     schedHealthUnknown: 'Timetable freshness could not be verified. Check the current municipal timetable.',
@@ -507,6 +527,10 @@ export function expressBase(code) {
 // regular path only a regular one. Express variants the PDF has no block for
 // (Ç9EKS …) must resolve to nothing rather than print the regular bus's times.
 export function findSchedEntry(dayData, routeCode) {
+  if (!dayData) return null;
+  // Timetables from the municipality site are keyed by the line's own code.
+  const exact = Object.values(dayData).find(r => r?.code === routeCode);
+  if (exact) return exact;
   const xb = expressBase(routeCode), base = xb ?? schedCodeNorm(routeCode);
   const key = Object.keys(dayData).find(k =>
     schedCodeNorm(k.split(' ')[0]) === base && /EKSPRES/i.test(k) === !!xb);
@@ -524,6 +548,12 @@ export function findSchedEntry(dayData, routeCode) {
 //        Ç7: path PARK17→Esenler starts at PARK17 ⇒ the "PARK 17 EVLERİ" block.
 export function pickSchedDir(schedEntry, path) {
   if (!schedEntry || !path) return null;
+  // The site's timetables are matched to the network's directions when they
+  // are built: a direction without its own table has no timetable.
+  if (hasYon(schedEntry)) {
+    const dir = ['dir0', 'dir1'].find(d => String(schedEntry[d]?.yon) === String(path.direction));
+    return dir && (schedEntry[dir].times?.length || (schedEntry[dir].trips || []).some(t => t.from)) ? dir : null;
+  }
   const has = d => schedEntry[d] && (schedEntry[d].times || []).length;
   const def = String(path.direction) === '1' ? 'dir1' : 'dir0';   // usual kk dirN ↔ PDF dirN
   const oth = def === 'dir0' ? 'dir1' : 'dir0';
@@ -560,11 +590,14 @@ export function pickSchedDir(schedEntry, path) {
   return has(pick) ? pick : (pick === def ? oth : def);
 }
 
+const hasYon = e => e?.dir0?.yon != null || e?.dir1?.yon != null;
+
 // Departures that leave from the path's first stop (see schedTripsForPath).
 export function schedTimesForPath(schedEntry, path) {
   if (!schedEntry) return [];
   const dir = pickSchedDir(schedEntry, path);
   if (dir) return schedTripsForPath(schedEntry, path).filter(t => t.start === 0).map(t => t.time);
+  if (hasYon(schedEntry)) return [];
   // Fallback: merge both directions if we can't determine the mapping
   return [...(schedEntry.dir0?.times || []), ...(schedEntry.dir1?.times || [])];
 }
@@ -699,6 +732,12 @@ export const GUIDED_ARRIVE_M = 35;          // guided: within this of a stop = "
 
 export const GUIDED_BOARDED_M = 70;         // guided: moved this far past the board stop = "you boarded"
 
+export const REACH_GRACE_MIN = 3;           // a live bus this many mins "too soon" still counts (people speed up)
+
+export const LIVE_RANK_MAX_FETCH = 12;      // cap on distinct route+dir live lookups per plan
+
+export const LAST_BUS_LATE_SLACK_MIN = 30;  // a last bus this long past its scheduled time may still be running late — live decides
+
 export const _tmMin = t => { const [h, m] = t.split(':').map(Number); return (h < 4 ? h*60+1440 : h*60) + m; };
 
 // Raw clock minutes (0..1439) and "now" in the SAME service-day frame as _tmMin
@@ -736,17 +775,32 @@ const _segOf = new WeakMap();    // busStopList → model route
 const _segAt = new WeakMap();    // stop → { stops, idx }
 const _segCache = new WeakMap(); // model route → Map(key → cumulative minutes)
 
-// Attach the model to the paths it was fitted on: same route, direction and
-// stop sequence. `day` fixes the day type ('Mon-Thu', 'Fri', 'Sat', 'Sun'),
-// for tests; by default it is today's service day.
+// Attach the model to the paths it was fitted on: the same stop sequence.
+// The model is keyed by Kentkart's route codes ("960|0"); the network now
+// names lines the municipality site's way ("Ç960"), with the same stop ids,
+// so the sequence alone identifies a direction. `day` fixes the day type
+// ('Mon-Thu', 'Fri', 'Sat', 'Sun'), for tests; by default it is today's
+// service day.
+// One spelling for a line code across the old and new sources: "Ç11K Ekspres",
+// "11K-E" and "11KEKS" are all 11KX; "ÇT3E" and "ÇT3 Ekspres" are T3X.
+export const _segCode = code => String(code || '').toLocaleUpperCase('tr').replace(/\s+/g, '')
+  .replace(/^Ç/, '').replace(/(EKSPRES|EKS|-E)$/, 'X').replace(/(\d)E$/, '$1X');
+
 export function setSegmentModel(model, paths = _pathCache, { day = null } = {}) {
   _seg = model?.routes && model.dayFactors ? { dayFactors: model.dayFactors, day } : null;
   if (!_seg) return 0;
+  // A model route fits a path of the same line that calls at the same stops in
+  // the same order. Its key is "code|dir" in the old Kentkart spelling (11K-E,
+  // Ç3EKS), so codes are compared by _segCode.
+  const bySeq = new Map();
+  for (const [key, r] of Object.entries(model.routes)) {
+    if (r?.use && r.stops?.length) bySeq.set(_segCode(key.split('|')[0]) + '@' + r.stops.join(','), r);
+  }
   let n = 0;
   for (const pe of paths) {
     const p = pe.path || pe, st = p.busStopList || [];
-    const r = model.routes[p.displayRouteCode + '|' + p.direction];
-    if (!r?.use || r.stops.length !== st.length || r.stops.some((id, i) => id !== String(st[i].stopId))) continue;
+    const r = bySeq.get(_segCode(p.displayRouteCode) + '@' + st.map(s => String(s.stopId)).join(','));
+    if (!r) continue;
     _segOf.set(st, r);
     st.forEach((stop, idx) => _segAt.set(stop, { stops: st, idx }));
     n++;
@@ -879,10 +933,12 @@ export function _isLastSefer(times, travelToBoardMins, fromMins) {
   return false; // all gone / wrapped to tomorrow — that trip is already dropped
 }
 
-// Seferler: today's LAST trips of a schedule entry that are still on the road
-// once every departure has left. Per path of the entry, the last departure +
-// the full run time is when that bus should finish. `nowMins` is in the
-// service-day frame. Returns [{ time, dir, path }], one per direction block +
+// Seferler: today's LAST trips of a schedule entry that may still be on the
+// road once every departure has left. Per path of the entry, the last
+// departure + the full run time is when that bus should finish; up to
+// LAST_BUS_LATE_SLACK_MIN after that it may still be running late, which only
+// live data can settle (lastBusRunning). `nowMins` is in the service-day
+// frame. Returns [{ time, dir, path, onSchedule }], one per direction block +
 // time.
 export function lastTripsOnRoad(entry, paths, nowMins) {
   const found = new Map();
@@ -892,11 +948,171 @@ export function lastTripsOnRoad(entry, paths, nowMins) {
     // The last trip may start or end away from the path's terminals.
     const last = trips.reduce((a, b) => (b.mins > a.mins ? b : a));
     const leaves = last.mins + _travelFromTerminal(st[last.start], last.mins), end = last.mins + _travelFromTerminal(st[last.end], last.mins);
-    if (leaves > nowMins || nowMins >= end) continue;
+    if (leaves > nowMins || nowMins >= end + LAST_BUS_LATE_SLACK_MIN) continue;
     const dir = pickSchedDir(entry, p), key = dir + '|' + last.time;
     if (!found.has(key) || end > found.get(key).end) found.set(key, { time: last.time, dir, path: p, end });
   }
-  return [...found.values()].map(({ time, dir, path }) => ({ time, dir, path }));
+  return [...found.values()].map(({ time, dir, path, end }) => ({ time, dir, path, onSchedule: nowMins < end }));
+}
+
+// Is such a last trip still running? Live decides when it answered (`buses` =
+// that route+direction's live list, [] = none out); null = live unavailable,
+// so the schedule decides.
+export const lastBusRunning = (onRoad, buses) => (buses ? buses.length > 0 : onRoad.onSchedule);
+
+// ── Live bus positions ──────────────────────────────────────────────────────
+// The municipality's API (ulasim.canakkale.bel.tr/api/hatlar/<slug>/araclar)
+// lists each line's buses: { id, yon (direction), lat, lng, aci (heading, 0 =
+// unknown), engelli, isaretli }. It sends no CORS headers, so the browser
+// reads it through the live-proxy/ Cloudflare Worker at LIVE_API_BASE. Empty
+// = live tracking off: every caller then falls back to the timetable.
+export const LIVE_API_BASE = 'https://canakkale-hat-sefer-live.17bus-notify.workers.dev';
+export const LIVE_REFRESH_MS = 15000;
+const LIVE_TIMEOUT_MS = 5000;
+const LIVE_BATCH = 20;
+const LIVE_OFF_ROUTE_M = 150;    // farther than this from its direction's shape = not on the route
+const LIVE_AT_STOP_M = 40;       // within this of a stop along the shape = at it
+const LIVE_TERMINAL_M = 60;      // this close past the first stop = still at the terminal
+
+let _liveBase = LIVE_API_BASE.replace(/\/+$/, '');
+export const liveEnabled = () => !!_liveBase;
+export const setLiveApiBase = base => { _liveBase = (base || '').replace(/\/+$/, ''); _liveCache.clear(); };
+
+const _liveCache = new Map();    // slug → { at, promise → araclar[] | null }
+
+// The vehicles of several lines, batched through the worker: Map(slug →
+// vehicles[] | null). null = unknown (live off, offline, the line failed) —
+// never throws, so every caller degrades to the timetable. Answers younger
+// than maxAgeMs are reused, failures included, so a dead worker is not
+// asked again on every paint.
+export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxAgeMs = 8000, now = Date.now() } = {}) {
+  const want = [...new Set(slugs.filter(Boolean))];
+  if (!_liveBase) return new Map(want.map(s => [s, null]));
+  const missing = want.filter(s => !(_liveCache.get(s)?.at > now - maxAgeMs));
+  for (let i = 0; i < missing.length; i += LIVE_BATCH) {
+    const chunk = missing.slice(i, i + LIVE_BATCH);
+    const batch = (async () => {
+      const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), LIVE_TIMEOUT_MS);
+      try {
+        const r = await fetchImpl(_liveBase + '/api/araclar?hatlar=' + chunk.map(encodeURIComponent).join(','), { signal: ctrl.signal, cache: 'no-store' });
+        return r.ok ? (await r.json())?.hatlar || null : null;
+      } catch { return null; } finally { clearTimeout(timer); }
+    })();
+    for (const s of chunk) _liveCache.set(s, { at: now, promise: batch.then(h => Array.isArray(h?.[s]?.araclar) ? h[s].araclar : null) });
+  }
+  const lists = await Promise.all(want.map(s => _liveCache.get(s).promise));
+  return new Map(want.map((s, i) => [s, lists[i]]));
+}
+
+// A path's shape in local metres with its running length, and where each of
+// its stops sits along it (in order, so a route that passes the same corner
+// twice puts each stop on its own pass). Cached per path.
+const _shapes = new WeakMap();
+function _shape(path) {
+  let sh = _shapes.get(path);
+  if (sh) return sh;
+  const pts = (path.pointList || []).map(p => [+p.lat, +p.lng]).filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b));
+  const stops = path.busStopList || [];
+  if (pts.length < 2) for (const s of stops) pts.push([+s.lat, +s.lng]);
+  const lat0 = pts[0]?.[0] ?? 40.15, kx = Math.cos(lat0 * Math.PI / 180) * 111320, ky = 110540;
+  const xy = ([a, b]) => [b * kx, a * ky];
+  const P = pts.map(xy), cum = [0];
+  for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  sh = { P, cum, xy, stopAlong: [] };
+  let from = 0;
+  for (const s of stops) {
+    const hit = _project(sh, xy([+s.lat, +s.lng]), { minAlong: from - 20 });
+    sh.stopAlong.push(hit ? hit.along : from);
+    if (hit) from = hit.along;
+  }
+  _shapes.set(path, sh);
+  return sh;
+}
+// Nearest point of the shape to `q`: { along, off, bearing }. Among the
+// passes within 30 m of the nearest, the one heading the way the bus is
+// (`heading`, degrees; null = unknown), then the earliest.
+function _project(sh, q, { minAlong = -Infinity, heading = null } = {}) {
+  const hits = [];
+  for (let i = 0; i < sh.P.length - 1; i++) {
+    const [ax, ay] = sh.P[i], [bx, by] = sh.P[i + 1], dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((q[0] - ax) * dx + (q[1] - ay) * dy) / len2)) : 0;
+    const along = sh.cum[i] + t * Math.sqrt(len2);
+    if (along < minAlong) continue;
+    hits.push({ along, off: Math.hypot(q[0] - (ax + t * dx), q[1] - (ay + t * dy)), bearing: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 });
+  }
+  if (!hits.length) return null;
+  const best = Math.min(...hits.map(h => h.off));
+  const near = hits.filter(h => h.off <= best + 30);
+  const turn = h => { const d = Math.abs(((h.bearing - heading) % 360 + 540) % 360 - 180); return d; };
+  const along = heading == null ? near : near.filter(h => turn(h) <= 75);
+  return (along.length ? along : near).sort((a, b) => a.along - b.along)[0];
+}
+
+// A line's vehicles placed on one of its directions: the ones heading that
+// way, each with the stop it is at or last passed (`stopId`, `stopIdx`), how
+// far it is toward the next one (`frac`), `atStop`, `atTerminal` (waiting at
+// the first stop: its departure is the timetable's to tell) and `onRoute`
+// (false = farther than LIVE_OFF_ROUTE_M from the shape; such a bus is drawn
+// but never counted as approaching). null in, null out.
+export function liveBusesOnPath(path, vehicles) {
+  if (!vehicles) return null;
+  const stops = path?.busStopList || [];
+  if (!stops.length) return [];
+  const sh = _shape(path), A = sh.stopAlong;
+  const num = x => typeof x === 'number' ? x : typeof x === 'string' && x.trim() ? Number(x) : NaN;
+  return vehicles.filter(v => String(v.yon) === String(path.direction) && Number.isFinite(num(v.lat)) && Number.isFinite(num(v.lng))).map(v => {
+    const heading = +v.aci ? +v.aci : null;
+    const hit = _project(sh, sh.xy([+v.lat, +v.lng]), { heading });
+    const along = hit ? hit.along : 0, onRoute = !!hit && hit.off <= LIVE_OFF_ROUTE_M;
+    let idx = 0;
+    for (let i = 0; i < A.length; i++) if (A[i] <= along + LIVE_AT_STOP_M) idx = i;
+    const next = A[idx + 1], atStop = Math.abs(along - A[idx]) <= LIVE_AT_STOP_M;
+    const frac = atStop || next == null || next <= A[idx] ? 0 : Math.max(0, Math.min(1, (along - A[idx]) / (next - A[idx])));
+    return {
+      id: String(v.id ?? ''), busLabel: String(v.id ?? ''), lat: +v.lat, lng: +v.lng, heading,
+      accessible: !!v.engelli, stopId: onRoute ? stops[idx].stopId : null, stopIdx: onRoute ? idx : -1,
+      frac, atStop: onRoute && atStop, atTerminal: onRoute && idx === 0 && along <= A[0] + LIVE_TERMINAL_M, onRoute,
+    };
+  });
+}
+
+// Live buses of several paths, aligned with them: [buses[] | null].
+export async function _fetchLiveBuses(paths, opts) {
+  const lists = await fetchLiveLines(paths.map(p => p.slug), opts);
+  return paths.map(p => liveBusesOnPath(p, lists.get(p.slug) ?? null));
+}
+
+// Minutes until a live bus reaches stop `toIdx`, from where it is now.
+export function _liveMinsTo(stops, bus, toIdx, nowMins = _schedNow()) {
+  if (!bus?.onRoute || bus.stopIdx < 0 || bus.stopIdx > toIdx) return null;
+  if (bus.stopIdx === toIdx) return bus.atStop ? 0 : null;
+  const first = _rideMins(stops, bus.stopIdx, toIdx, nowMins);
+  const seg = bus.frac ? _rideMins(stops, bus.stopIdx, bus.stopIdx + 1, nowMins) : 0;
+  return Math.max(0, first - bus.frac * seg);
+}
+
+// The live buses still to reach stop `toIdx`, nearest first, each with
+// `stopsAway` and `minsAway`. A bus waiting at the first stop leaves when the
+// timetable says, so it is left to the timetable (except at that stop).
+export function liveApproaching(stops, buses, toIdx, nowMins = _schedNow()) {
+  return (buses || []).filter(b => b.onRoute && b.stopIdx >= 0 && b.stopIdx < toIdx && !(b.atTerminal && toIdx > 0))
+    .map(b => ({ ...b, stopsAway: toIdx - b.stopIdx, minsAway: _liveMinsTo(stops, b, toIdx, nowMins) }))
+    .sort((a, b) => a.minsAway - b.minsAway);
+}
+
+// Wait (minutes, from when you reach the stop) for the soonest LIVE bus that
+// is approaching the board stop AND that you can still catch — a bus arriving
+// up to REACH_GRACE_MIN before you get there still counts (people hurry).
+// Returns Infinity when no live bus is catchable, so callers take min(schedule,
+// live): live can only lower a wait, never raise it.
+export function _liveBoardWaitMins(stops, boardIdx, buses, nowMins, arriveAtStopMins) {
+  if (!buses || !buses.length || boardIdx < 0) return Infinity;
+  let best = Infinity;
+  for (const b of liveApproaching(stops, buses, boardIdx, nowMins)) {
+    const arrival = nowMins + b.minsAway;
+    if (arrival >= arriveAtStopMins - REACH_GRACE_MIN) best = Math.min(best, arrival);
+  }
+  return best === Infinity ? Infinity : Math.max(0, best - arriveAtStopMins);
 }
 
 // ── Pure helpers (mirrored in tests) ──
@@ -1105,8 +1321,9 @@ export async function _walkDistances(point, stops, reverse, { cache = NULL_CACHE
 //   nowMins     service-day frame minutes  (caller owns "now" — it depends on planOffset)
 //   arriveByMins service-day frame minutes: plan BACKWARD so every trip lands by
 //               this deadline (latest catchable bus per route). null = forward.
+//   live        consult live buses         (false when planning ahead; off without LIVE_API_BASE)
 //   walkCache   { get, set } adapter       (localStorage in the page, NULL_CACHE in Node)
-//   walkMatrix                             injectable for tests
+//   fetchLive / walkMatrix                 injectable for tests (fetchLive: paths → [buses | null])
 //   isCancelled () => boolean              preserves the caller's generation semantics
 export async function planTrips(origin, dest, {
   pathCache = _pathCache,
@@ -1114,7 +1331,9 @@ export async function planTrips(origin, dest, {
   settings = SETTINGS_DEFAULTS,
   nowMins = _schedNow(),
   arriveByMins = null,
+  live = true,
   walkCache = NULL_CACHE,
+  fetchLive = _fetchLiveBuses,
   walkMatrix = _walkMatrix,
   isCancelled = () => false,
 } = {}) {
@@ -1122,6 +1341,13 @@ export async function planTrips(origin, dest, {
   const D = { lat: dest.lat,   lng: dest.lng };
   const W = settings.walkRadius, MAXW = W * WALK_RELAX_MULT;
   const walkMins = m => m / settings.walkSpeedMpm;
+  // Live-suppression contract: current bus positions only help when planning
+  // for NOW. Core owns the arrive-by half (it can see arriveByMins); callers
+  // planning ahead via a future nowMins own the other half and must pass
+  // live:false (ui.js's findRoutes does, via !planningAhead()). Core cannot
+  // enforce that half itself — comparing nowMins to "now" misfires across the
+  // 04:00 service-day rollover.
+  if (arriveByMins != null) live = false;
 
   // Usable paths with pre-sorted schedule times (skip student routes and paths
   // with no timetable today).
@@ -1230,7 +1456,7 @@ export async function planTrips(origin, dest, {
     }
     const times = _tripMinsAt(u.trips, chosen.bi, chosen.ai);
     const boardArr = nowMins + walkMins(chosen.bw);
-    let wait, eta, timing = null;
+    let wait, eta, timing = null, liveOnly = false;
     if (arriveByMins != null) {
       // Backward: the LATEST bus that still lands by the deadline and that you
       // can physically reach from now. No wait to bound — you leave just in time.
@@ -1246,7 +1472,16 @@ export async function planTrips(origin, dest, {
     } else {
       const travelToBoard = _travelToStopMins(u.st[chosen.bi], boardArr);
       wait = _waitFromTimes(times, travelToBoard, boardArr);
-      if (wait >= MAX_WAIT_MIN) continue;
+      if (wait >= MAX_WAIT_MIN) {
+        // When today's last bus has already passed the board stop (not just a
+        // long gap before the next one), a late one may still be approaching.
+        // Keep a recently-passed trip for the live pass to confirm (dropped
+        // there if it can't); older ones are gone, which also keeps the extra
+        // live lookups few.
+        const lastAt = times[times.length - 1] + travelToBoard;
+        if (!live || !liveEnabled() || !times.length || lastAt >= boardArr || lastAt < boardArr - LAST_BUS_LATE_SLACK_MIN) continue;
+        liveOnly = true;
+      }
       eta = Math.round(walkMins(chosen.bw) + wait + _rideMins(u.st, chosen.bi, chosen.ai, boardArr + wait) + walkMins(chosen.aw));
     }
     candidates.push({
@@ -1254,7 +1489,9 @@ export async function planTrips(origin, dest, {
       board: u.st[chosen.bi], alight: u.st[chosen.ai],
       walkB: Math.round(chosen.bw), walkA: Math.round(chosen.aw),
       sc: chosen.ai - chosen.bi, _wait: wait, _eta: eta, _maxWalk: Math.max(chosen.bw, chosen.aw),
-      _lastBus: _isLastSefer(times, _travelToStopMins(u.st[chosen.bi], timing ? timing._boardAt : boardArr), timing ? timing._boardAt : boardArr),
+      _lastBus: liveOnly || _isLastSefer(times, _travelToStopMins(u.st[chosen.bi], timing ? timing._boardAt : boardArr), timing ? timing._boardAt : boardArr),
+      _bi: chosen.bi, _bw: chosen.bw, // transient: board index + walk metres, for the live pass
+      ...(liveOnly && { _liveOnly: true }), // transient: kept only if the live pass finds the bus
       ...timing,
     });
   }
@@ -1406,6 +1643,7 @@ export async function planTrips(origin, dest, {
           path: A.u.p, route: A.u.route, board: board.s, alight: best.X,
           walkB: Math.round(board.w), sc: best.xi - board.i, wait: best.wait1,
           ride: Math.round(best.ride1),
+          _bi: board.i, _bw: board.w, // transient: board index + walk metres, for the live pass
         },
         leg2: {
           path: B.u.p, route: B.u.route, board: best.Y, alight: alight.s,
@@ -1421,6 +1659,44 @@ export async function planTrips(origin, dest, {
   // Nothing connects these two points. Empty is NOT null — null means cancelled.
   // The caller renders the empty state (it used to be painted from right here).
   if (!candidates.length) return { list: [], relaxed: false };
+
+  // ── Live refinement ──────────────────────────────────────────────────────────
+  // Fold real-time bus positions into the BOARDING wait: it becomes
+  // min(scheduleWait, soonest catchable live bus). Live can only LOWER a wait, so
+  // if it's missing / slow / fails — or we're planning ahead — the outcome is the
+  // schedule-only result, unchanged. Leg-2 stays schedule (it boards in the
+  // future, where current positions don't help). Bounded to the distinct routes
+  // of the top candidates (LIVE_RANK_MAX_FETCH), plus one per live-only trip
+  // (a late last bus only live can confirm); one batched request for all.
+  if (live && liveEnabled()) {
+    const want = new Map(); // "code|dir" → path
+    for (const c of [...candidates].sort((a, b) => a._eta - b._eta)) {
+      const p = c.isMultiLeg ? c.leg1.path : c.path, key = p.displayRouteCode + '|' + p.direction;
+      if (!want.has(key) && (want.size < LIVE_RANK_MAX_FETCH || c._liveOnly)) want.set(key, p);
+    }
+    const keys = [...want.keys()];
+    const lists = await fetchLive([...want.values()]);
+    if (isCancelled()) return null;
+    const liveMap = new Map(keys.map((k, i) => [k, lists?.[i] ?? null]));
+    for (const c of candidates) {
+      const leg = c.isMultiLeg ? c.leg1 : c, p = leg.path;
+      const buses = liveMap.get(p.displayRouteCode + '|' + p.direction);
+      if (!buses) continue;
+      leg.buses = buses; // surface live buses on the card and detail
+      const arriveAtStop = nowMins + walkMins(leg._bw);
+      const liveWait = _liveBoardWaitMins(p.busStopList || [], leg._bi, buses, nowMins, arriveAtStop);
+      const schedWait = c.isMultiLeg ? c.leg1.wait : c._wait;
+      if (liveWait < schedWait) {
+        // Round like the schedule wait so _eta/_wait stay whole minutes.
+        const lw = Math.max(0, Math.round(liveWait));
+        c._eta = Math.max(0, c._eta - (schedWait - lw));
+        if (c.isMultiLeg) { c.leg1.wait = lw; c.leg1._live = true; }
+        else { c._wait = lw; c._live = true; delete c._liveOnly; }
+      }
+    }
+  }
+  // Live-only trips whose late bus live didn't confirm (or couldn't be asked).
+  for (let i = candidates.length; i--;) if (candidates[i]._liveOnly) candidates.splice(i, 1);
 
 
   // Redundant-transfer filter: if a single bus already makes the whole trip

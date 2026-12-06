@@ -1,6 +1,6 @@
 # Çanakkale Hat & Sefer
 
-A mobile-first progressive web app for Çanakkale's public bus network — trip planning, schedules and bus arrival estimates, all in a single HTML file with no app store required.
+A mobile-first progressive web app for Çanakkale's public bus network — trip planning, schedules, live bus positions and arrival estimates, all in a single HTML file with no app store required.
 
 ![Default Tab](screenshots/map.png)
 
@@ -10,8 +10,8 @@ A mobile-first progressive web app for Çanakkale's public bus network — trip 
 
 Çanakkale's municipal bus system has no official app. Passengers are left with:
 
-- A PDF timetable buried on the municipality website, updated seasonally
-- No way to know when a bus will actually reach your stop
+- Timetables and a bus map on the municipality website, one line at a time
+- No way to plan a trip from your stop to where you are going, or to see which bus gets you there first
 - No trip planner — figuring out which bus to take from A to B requires knowing the network by memory
 
 This app solves that.
@@ -22,13 +22,13 @@ This app solves that.
 
 ### 📅 Seferler — Schedule
 
-A dynamic tab row shows every schedule the municipality publishes. Regular weekday and weekend timetables sit alongside any special-day PDFs the city posts — Kurban Bayramı, Arefe, dated one-offs. The tab that matches today's date is preselected.
+A dynamic tab row shows every day type the municipality's [line pages](https://ulasim.canakkale.bel.tr/hatlar) list: weekday and weekend timetables, plus line-specific ones such as Friday's, which replace those lines' weekday times on Fridays. The tab that matches today's date is preselected.
 
 Each tab lists all routes with departure times split by direction. On today's tab the next upcoming departure is highlighted in blue and past times are greyed out; other tabs show their times plain so they're usable for previewing future or past days.
 
-Once a route's last departure has left, its card says whether that last bus is still on the road by the schedule, and marks its departure.
+Once a route's last departure has left, its card says whether that last bus is still on the road — from its live position when live tracking is on, else by the schedule — and marks its departure.
 
-Above the cards, a **📄 Open PDF** button links to the original municipality timetable that tab was parsed from, so the source is always one tap away.
+Each card links to the municipality's printable timetable for that line and day (**📄 Belediye çizelgesi**), and, when live tracking is on, a **🚌 Canlı** button opens the live tracker for the line: its buses on the map with their heading, and a list of where each one is and how many stops it has left. Stop pages have the same button per line.
 
 ![Schedule tab showing route cards with departure times](screenshots/seferler.png)
 
@@ -42,7 +42,8 @@ Tap the map (or use GPS) to set your starting point and destination. The planner
 - **Real walking distances** — every walking segment uses Valhalla pedestrian routing, so which stops count as reachable and how long each walk takes reflect actual on-foot distances that cross roads and follow footpaths. The dashed lines on the map carry a duration + distance label, with a straight-line fallback when offline
 - **Taxi alternative** — every result list ends with a 🚕 taxi card showing the driving distance, time, and an approximate fare from the Çanakkale tariff. Tap it to draw the cab's route on the map
 - **Plan ahead** — use the time offset buttons (+30 dk, +1 sa, +2 sa) to plan for later
-- **Arrival estimates from recorded travel times** — when a bus reaches your stop and how long the ride takes come from `data/segment-times.json`, a model of stop-to-stop times recorded from real buses, scaled by hour of day and day type. It covers the 33 route directions where it beat the timetable; the rest use the timetable's stop offsets, then 1.5 min per stop
+- **Live bus positions** — when planning for now, the planner asks where each candidate line's buses are (one batched request) and lowers a wait when a bus you can still catch is closer than the timetable says. Live only ever lowers a wait, so a missing or slow answer leaves the timetable's result. A last bus running late is offered only if live shows it still coming. Cards with a live wait carry a **🔴 canlı** badge and the buses heading to your stop; the selected trip's buses are drawn on the map and refreshed every 15 s
+- **Arrival estimates from recorded travel times** — when a bus reaches your stop and how long the ride takes come from `data/segment-times.json`, a model of stop-to-stop times recorded from real buses, scaled by hour of day and day type, on the route directions where it beat the timetable and whose stops are unchanged; the rest use stop offsets derived from the municipality's timetables
 - **Today's timetable** — waits come from today's active timetable. On Bayram, Arefe, or any dated special day, the planner automatically consults the matching schedule instead of the regular weekday one
 - **Search for a place** — can't point at your destination because you don't know where it is? Search it by name and hand it to the planner in one tap (see **Yer Ara** below)
 - **Tap a stop to pick it** — while in Konum or Hedef pick mode, tapping any stop circle on the map snaps your pin to that stop exactly
@@ -76,12 +77,13 @@ A search bar sits over the map for the destinations you can't already point at. 
 Tap any route to see a full breakdown:
 
 - Walk to boarding stop
-- ⏱ Wait time — the next scheduled departure with its estimated arrival at your stop
+- ⏱ Wait time — a live bus heading to your stop that you can still catch, else the next scheduled departure with its estimated arrival at your stop
+- Incoming buses (live) — each one's fleet number, how many stops away and minutes to your stop; and the buses already riding your part of the route
 - Ride (number of stops)
 - For a transfer trip: the transfer stop, the walk between lines, and the wait for the second bus
 - Walk to destination
 - Total estimated journey time
-- Stop timeline
+- Stop timeline, with 🚌 where a live bus is
 - **🧭 Start Trip** — launches guided turn-by-turn navigation for this trip (see below)
 
 ![Trip detail showing journey steps](screenshots/trip-detail.png)
@@ -92,9 +94,9 @@ Tap any route to see a full breakdown:
 
 From any trip detail, tap **🧭 Start Trip** to be guided through the journey one step at a time. The map clears to show **only the current segment** — no clutter from the full overview — while a bottom banner tells you what to do right now: walk to your stop → wait for the bus → ride → (transfer →) walk to your destination → arrived. Advance manually, or let GPS auto-advance as you reach each stop.
 
-- **Adaptive ETA on every step** — a running "estimated arrival" that updates with the situation rather than a fixed guess. Walking uses your GPS distance, waiting counts down to the next scheduled bus at your stop, and riding starts from the recorded travel times and then follows the pace stops are *actually* taking from your GPS (so a slow leg updates the estimate upward).
+- **Adaptive ETA on every step** — a running "estimated arrival" that updates with the situation rather than a fixed guess. Walking uses your GPS distance, waiting counts down to the live bus heading to your stop (else the next scheduled one), and riding starts from the recorded travel times and then follows the pace stops are *actually* taking from your GPS (so a slow leg updates the estimate upward).
 - **Ride view** — the board → drop-off stop list with your current stop highlighted, and every stop on that leg drawn on the map.
-- **Wait view** — the next scheduled departures.
+- **Wait view** — the live buses heading to your stop, drawn on the map, and the next scheduled departures. A vibration when your bus reaches the stop.
 - **Real walking routes** — guided walk legs follow the same Valhalla road route the planner draws, not a straight line.
 - **Stays on track** — screen wake-lock and a vibration nudge so you don't miss your stop; the map follows you as you move, with a recenter button if you pan away.
 
@@ -116,8 +118,8 @@ A dedicated bottom-tab for finding and managing stops without using the map.
 - **Favoriler** — star any stop with ★ to pin it to the top of the list. Persisted across reloads.
 - **Son açılanlar** — the last 5 stops you opened.
 - **Yakındaki duraklar** — 8 nearest stops by haversine when GPS is granted, with distance shown on every row. Graceful fallback when location is denied.
-- **Route chips** — every stop row shows the kentkart route colors that serve it, so you can pick the right stop at a glance.
-- **Detail view** — tap a stop to see when each route's next bus reaches that stop, per direction (minutes and clock time, from the timetable and the recorded travel times). Sorted by soonest first.
+- **Route chips** — every stop row shows the colors of the lines that serve it, so you can pick the right stop at a glance.
+- **Detail view** — tap a stop to see when each route's next bus reaches that stop, per direction: a live bus on its way (stops away and minutes), else the next scheduled one (minutes and clock time). Sorted by soonest first and refreshed every 15 s while open.
 - **📍 Haritada göster** — drops a labelled pin for that exact stop on the planner map.
 - **🔗 Paylaş** — generates a `?stop=<id>` deep-link via the native share sheet or clipboard so others can open the same stop directly.
 
@@ -153,53 +155,50 @@ A gear icon in the header opens a settings screen with:
 ```
 GitHub Actions (hourly cron, write if changed)            (monthly cron)
 ──────────────────────────────────────────────────────────────────────────
-fetch-schedule.mjs                                      build-places.mjs
-  ↓ download PDFs                                         ↓ Overture bbox extract
-  ↓ parse with pdf.js                                     ↓ confidence + dedupe
-  ↓                                                       ↓
-data/schedule.json     data/stops.json            data/places.json
-        │              data/segment-times.json         │
-        │              (frozen copies)                 │
+fetch-transit.mjs                                       build-places.mjs
+  ↓ ulasim.canakkale.bel.tr                               ↓ Overture bbox extract
+  ↓   /api/rota/ag  → lines, stops, shapes                ↓ confidence + dedupe
+  ↓   /hatlar/<line> → timetables                         ↓
+data/stops.json      data/schedule.json           data/places.json
+        │            data/segment-times.json (frozen)  │
         └──────────┬─────────┴─────────────────────────┘
                    ↓
-             GitHub Pages
-             index.html + sw.js + manifest
+             GitHub Pages ─── index.html + sw.js + manifest
                    │
-                   ↓
-             Service Worker
-             ────────────────
-             • Precache app shell
-             • Stale-while-revalidate JSON
-             • Cache-first OSM tiles
-             • Network-first HTML w/ fallback
+                   ↓                        live-proxy/ (Cloudflare Worker)
+             Service Worker                 /api/hatlar/<line>/araclar
+             • Precache app shell              + CORS, 10 s edge cache
+             • Stale-while-revalidate JSON         ↑
+             • Cache-first OSM tiles               │ every 15 s, lines on screen
+             • Network-first HTML           the app (live positions are
+                                            never cached)
 ```
 
-Everything runs entirely in the browser. No backend, no database, no user accounts. The hourly Actions cron checks the municipality PDFs and rewrites cached static data when their content changes, including when a PDF is replaced at the same URL.
+Everything runs in the browser. No backend, no database, no user accounts. The hourly Actions cron reads the municipality's transit site and rewrites the static data when its content changes. Live bus positions come from the municipality's vehicle API through a small Cloudflare Worker ([`live-proxy/`](live-proxy/README.md)), because that API sends no CORS headers; it relays only that endpoint. `LIVE_API_BASE` in `core.js` points at the deployed worker (an empty string turns live tracking off), and every live feature falls back to the timetable when it is off or unreachable.
 
-### Timetable verification and recovery
+### Transit data verification and recovery
 
-The refresh discovers links from the municipality's timetable page on every run. Filenames are never hardcoded. Downloads bypass caches and have up to three bounded attempts with two- and four-second retry delays, timeouts and size limits. Failed requests retain their URL, attempt count and underlying network error codes in the status/report and CI summary. If discovery fails, saved PDF sources are marked `not-checked` for that run and the last verified data stays intact. The parser reconstructs text cells from PDF geometry, follows each table's departure headings, and aligns repeated sections by terminal name when columns switch sides.
+`scripts/fetch-transit.mjs` builds everything from [ulasim.canakkale.bel.tr](https://ulasim.canakkale.bel.tr/hatlar):
 
-Every parsed PDF is checked against its own route index, departure headings, terminal labels and clock values. An index entry without a timetable table is recorded as a diagnostic; actual timetable tables can still publish. Unknown tables, missing extracted pages, malformed departure tables, scanned PDFs, conflicting links and unreadable advertised specials produce explicit failures. Legitimate seasonal changes do not have to satisfy an old route-count or page-count threshold. There is no force option to bypass validation.
+- **The network** (`/api/rota/ag`) — every line with its colour, both directions' stops in order and their drawn shapes → `data/stops.json`.
+- **The timetables** — each line's page (`/hatlar/<line>`) carries its tables per day type and direction, with the stop each column times. Each table is matched to the network direction whose stops its columns follow, so a line's timetable is always the one for the way it runs. Trip notes ("…'dan hareket: 07:20", "… kadar gider") become trips that start or end away from the terminal → `data/schedule.json`. Stop-to-stop offsets for arrival estimates are the median gaps between the timetables' timed stops, spread over the stops in between by distance.
 
-Each service updates independently: a failing weekend PDF or an unrecognized supplemental link preserves that service's last verified data while valid weekday PDFs can update. A new special with no verified data gets an unavailable entry, preventing the planner from silently substituting regular weekday times. Writes use temporary files and atomic replacement. School services with day-specific restrictions, the unnumbered Kalabaklı shuttle, and separately linked cemetery/library services remain available through the source PDFs; they are not included in the city-route parser.
+Requests bypass caches and have up to three bounded attempts with two- and four-second retry delays, timeouts and size limits. A page that is not in the shape the builder knows (no timetable data, unknown day types or directions, columns and times that do not line up, invalid clock times) fails loudly rather than publishing an empty timetable. There is no force option to bypass validation.
 
-PDFs labelled with named weekdays (including day lists and ranges) are recurring route overrides. On those days, both the planner and today's schedule tab replace only the routes in those PDFs, preserving all other routes from the active regular or effective-from timetable. Dated holiday timetables take precedence. Each applied PDF stays linked from the active tab. A publication date in a recurring PDF's filename does not limit its weekday applicability.
+Each source updates independently: a line whose page fails, or that suddenly loses a whole direction, keeps its last verified timetables while every other line updates. If the network fails, the last verified `stops.json` stays and the timetables are still checked against it. Writes use temporary files and atomic replacement, and only happen when the content changes.
 
-`data/schedule-status.json` records source URLs, hashes, individual source outcomes, errors, the last verification and the data version. Its heartbeat updates at least every 12 hours without rewriting an unchanged timetable. The app fetches this independently of timetable data, shows a warning across all tabs after a failed check or 48 hours without verification, and links to the currently advertised PDFs. Offline copies retain the original verification timestamp.
+`data/schedule-status.json` records each source's URL, hash and outcome, errors, the last verification, the data version, and timetables the site announces ahead of time (a new Friday timetable from a given date, published as a PDF until the page switches over). Its heartbeat updates at least every 12 hours without rewriting unchanged data. The app fetches it independently of the timetables, shows a warning across all tabs after a failed check or 48 hours without verification, and links to the municipality's lines page and any failing line's page. Offline copies retain the original verification timestamp.
 
-The hourly workflow commits valid data and failure status, saves failing PDFs and a detailed report in the **timetable-diagnostics** artifact for seven days, and still finishes with a failed result when any source is unverified. It explicitly requests a Pages rebuild when the deployment is behind: [GitHub token commits alone do not trigger branch-based Pages builds](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#troubleshooting-publishing-from-a-branch).
+The hourly workflow commits valid data and failure status, saves the pages it read and a detailed report in the **timetable-diagnostics** artifact for seven days, and still finishes with a failed result when any source is unverified. It explicitly requests a Pages rebuild when the deployment is behind: [GitHub token commits alone do not trigger branch-based Pages builds](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#troubleshooting-publishing-from-a-branch). When a run fails, the **Timetable Issues** workflow opens a GitHub issue (label `timetable`) per source that was read but could not be verified, once per distinct problem while its issue is open.
 
-Timetables are only ever produced by the deterministic parser. When a data run fails, the **Timetable Issues** workflow opens a GitHub issue (label `timetable`) for the PDFs the parser rejected and another for errors reading the timetable page, once per distinct problem while its issue is open. A server's error page instead of a PDF opens no issue.
-
-Run the parser checks entirely offline:
+Run the builder and live checks entirely offline:
 
 ```sh
-npm ci --prefix scripts
-node scripts/fetch-schedule.mjs --self-test
+node scripts/fetch-transit.mjs --self-test
+node test/live-test.mjs
 ```
 
-`npm test` also runs the core, handler, shared-trip and planner tests. See [the fixture notes](test/fixtures/schedules/README.md) for the original municipal PDFs, the index-only route case, and Friday timetable overrides. To investigate a new failure, inspect `report.json` and the matching source PDF from the CI artifact (locally: `tmp/schedule-parser/last-refresh/`), add the source as a regression fixture, and repair or extend the parser without bypassing timetable-table validation.
+The self-test builds the network and every timetable from the saved site in `test/fixtures/ulasim/` and exercises the refresh's failure handling. `npm test` also runs the core, handler, shared-trip and planner tests. To investigate a new failure, inspect `report.json` and the saved pages from the CI artifact (locally: `tmp/transit-refresh/`), add the page as a fixture, and extend the builder without bypassing its validation.
 
 ---
 
@@ -228,6 +227,7 @@ list[0];  // → { path, route, board, alight, walkB, walkA, _wait, _eta, … }
 
 - `init()` — self-fetches from the deployed site by default. `init({ baseUrl })` points at your own host; `init({ schedule, stops })` injects pre-parsed data and does zero I/O (this is what `ui.js` and the tests use).
 - `planTrips(origin, dest, opts)` — returns `{ list, relaxed }`, or `null` if `isCancelled()` tripped. Inject `walkMatrix` / `walkCache` to keep it deterministic offline. `setSegmentModel(json)` attaches `data/segment-times.json` so ETAs use the recorded travel times; without it they use the timetable offsets.
+- Live positions: `setLiveApiBase(url)` turns them on (pointing at a deployed `live-proxy/` worker); then `fetchLiveLines(slugs)` returns each line's vehicles and `liveBusesOnPath(path, vehicles)` places them on a direction (stop last passed, `atStop`, `frac` toward the next stop). `planTrips` folds them into the boarding wait unless you pass `live: false`, or inject `fetchLive` to supply your own.
 - Also exported: `findSchedEntry` / `pickSchedDir` / `schedTimesForPath` (which timetable block a route direction uses), `buildGuidedSteps` + `guidedStepMet` (turn-by-turn state), `_taxiEstimate`, `haversine`, the service-day time helpers, and the `STR` TR/EN dictionary via `createT`.
 - `MAP_BOUNDS` and `foldTr` live here too, because three things have to agree on them: the browser map clamps to the box and rejects picks outside it, `scripts/build-places.mjs` clips its POI extract to it, and the refresh workflow asks the script for it. `foldTr` is shared for the same reason — the POI build folds place names to key its dedupe, and the app folds your query to match them, so two copies drifting apart would silently resurrect duplicate rows.
 
@@ -239,11 +239,11 @@ Headlessness isn't a convention here, it's enforced: `test/core-test.mjs` import
 
 ## Tech
 
-- **Schedule data** — GitHub Actions parses the municipality's PDF timetables hourly using [pdf.js](https://mozilla.github.io/pdf.js/) (Node.js, server-side) and commits pre-built JSON to the repo. The parser knows how to skip footnote/annotation lines that would otherwise corrupt neighbouring routes
-- **Stop & route data** — a frozen copy of kentkart's route/stop/path data in `data/stops.json`. Kentkart now refuses unsigned requests, so it is no longer refreshed
+- **Schedule, stop & route data** — GitHub Actions reads the municipality's transit site hourly (its network API and the timetables embedded in each line page) and commits pre-built JSON to the repo. No dependencies: plain Node.js
+- **Live bus positions** — the municipality's vehicle API, through a Cloudflare Worker (`live-proxy/`, free plan) that adds CORS and shares one upstream request per line every 10 s. Each bus is placed on its direction's shape (the stop it last passed, how far to the next, using its heading where a road is driven both ways), and its minutes to your stop come from the same travel-time model as the timetable estimates
 - **Maps** — [Leaflet](https://leafletjs.com/) with OpenStreetMap tiles, all vector layers sharing one explicit `L.canvas` renderer (avoids the multi-canvas event-stacking pitfall that breaks hit-testing)
 - **Offline** — Service worker precaches the app shell + Leaflet CDN, stale-while-revalidates the JSON data, and cache-firsts OSM tiles with a FIFO cap. An on-demand tile downloader fetches every tile in the Çanakkale bbox at the allowed zoom range so the map works fully offline once primed
-- **Arrival estimates** — `data/segment-times.json` holds stop-to-stop travel times fitted on buses recorded from Kentkart's API until it began refusing unsigned requests in November 2026, with hour-of-day and day-type factors, validated per route direction against the timetable offsets. Like `stops.json` it is a frozen copy; the app no longer contacts Kentkart at all
+- **Arrival estimates** — `data/segment-times.json` holds stop-to-stop travel times fitted on buses recorded until November 2026, with hour-of-day and day-type factors, validated per route direction against the timetable offsets. It is a frozen copy; a route direction uses it only while its stops are unchanged
 - **Place search — two sources, on purpose.** `data/places.json` is a static [Overture Maps](https://overturemaps.org/) POI extract for the Çanakkale bbox (~6,400 places, 162 KB gzipped), rebuilt monthly by Actions and searched locally, so it is instant and works with no network at all. It exists because OpenStreetMap alone does not have most Turkish businesses — *Container Hall Çanakkale*, a real venue 129 m from ŞEHİTLER CAMİ, has **zero** matches in raw OSM across the entire bbox, while Overture carries it at 0.99 confidence (Overture merges Meta, Microsoft, Foursquare and AllThePlaces listings over OSM). On top of that, [Photon](https://photon.komoot.io/) geocodes streets and addresses live, bbox-restricted and biased to the map centre — Photon rather than Nominatim because its usage policy explicitly allows the as-you-type querying a search box does; its answers are cached in localStorage. Google Places is deliberately not used: its terms tie results to a Google basemap, and a static site cannot hide an API key
 - **Keeping the POI index honest.** Crowd-sourced business data has two distinct failure modes, and the build handles them separately. *Ghost listings* — shops that closed and were never retired — are dropped by freshness: any row no upstream provider has confirmed in over a year is cut, which is 3% of the extract. The staleness is not evenly spread, which is what makes the rule cheap: Meta and AllThePlaces refresh constantly (median 24-28 days, 0% over a year) while Foursquare (median 484 days, 65% over a year) and Microsoft (926 days, 81%) carry the whole tail. Note that every row also has an *Overture* source stamped with the release date — count that one and everything looks fresh. *Wrong coordinates on current listings* can't be filtered at all: Meta had Container Hall at 0.99 confidence, refreshed three weeks earlier, geocoded onto the wrong street 1.1 km away because "Mehmetçik Blv." fuzzy-matched "Mehmet Kaptan Sokak". Those are corrected by hand in `data/places-overrides.json` (`drop` / `fix` / `add`), which is re-applied on top of every rebuild; a rule that stops matching is reported by the build so it can be retired once upstream catches up. `drop` rules are also shipped to the app as a deny list applied to *live geocoder* results, because deleting a ghost from this index is only half the job — the same closed branch is usually a node in OSM too, where no freshness rule of ours can reach it, and Photon would serve it straight back
 - **Walking & driving directions** — [Valhalla](https://valhalla.openstreetmap.org/) pedestrian routing decides which stops are reachable and how long each walk takes, batched through its distance-matrix API so the whole plan needs only a few requests. The taxi estimate uses Valhalla's shortest-path car route, since a meter bills distance driven. Straight-line + walk-speed fallback when the service is unreachable. The public OSRM demo is deliberately avoided — its `/foot/` endpoint actually returns car routing, which inflated short pedestrian moves and hid reachable stops

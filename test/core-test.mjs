@@ -36,6 +36,9 @@ for (const g of ['document', 'window', 'localStorage', 'L']) {
 }
 
 const core = await import('../core.js');
+// Live positions come from the network: off here, so plans are deterministic
+// (test/live-test.mjs covers live with a stubbed endpoint).
+core.setLiveApiBase('');
 ck('core.js imports under bare node', typeof core === 'object');
 ck('core.js exports a usable surface', Object.keys(core).length > 20, Object.keys(core).length + ' exports');
 
@@ -355,15 +358,21 @@ console.log('\n── last bus still on the road ──\n');
   ck('the last bus before it passes is offered and flagged last', !!due && due._lastBus && due._wait === 5,
      due ? `wait ${due._wait} last ${due._lastBus}` : 'none');
 
-  // Seferler: which last trips are still on the road, by the schedule.
+  // Seferler: which last trips may still be on the road.
   const onRoad = now => core.lastTripsOnRoad(entry, [T1], now);
   const r1 = onRoad(21 * 60 + 20);
-  ck('last trip mid-run is on the road', r1.length === 1 && r1[0].time === '21:00',
-     JSON.stringify(r1.map(o => [o.time, o.dir])));
-  ck('past its run end → not on the road', onRoad(21 * 60 + 45).length === 0);
+  ck('last trip mid-run is on the road on schedule', r1.length === 1 && r1[0].time === '21:00' && r1[0].onSchedule === true,
+     JSON.stringify(r1.map(o => [o.time, o.dir, o.onSchedule])));
+  const r2 = onRoad(21 * 60 + 45);
+  ck('past its run end but inside the late slack → live must decide', r2.length === 1 && r2[0].onSchedule === false);
+  ck('past the late slack → not on the road', onRoad(22 * 60 + 5).length === 0);
   ck('last trip not departed yet → not reported', onRoad(20 * 60 + 50).length === 0);
   ck('an after-midnight last trip stays in the service-day frame',
-     core.lastTripsOnRoad({ name: 'T1 TEST', dir0: { label: '', times: ['00:30'] } }, [T1], core._schedFrame(45)).length === 1);
+     core.lastTripsOnRoad({ name: 'T1 TEST', dir0: { label: '', times: ['00:30'] } }, [T1], core._schedFrame(45))[0]?.onSchedule === true);
+  ck('live bus out → running', core.lastBusRunning(r2[0], [{ stopIdx: 2 }]) === true);
+  ck('live says no bus → not running, even on schedule', core.lastBusRunning(r1[0], []) === false);
+  ck('live unavailable → the schedule decides',
+     core.lastBusRunning(r1[0], null) === true && core.lastBusRunning(r2[0], null) === false);
 }
 
 // ── Trips that start or end away from the terminals ──────────────────────────
@@ -420,8 +429,8 @@ console.log('\n── trips placed on their path ──\n');
      JSON.stringify(pastEnd?.list.map(m => [m.alight.stopName, m._wait])));
   // 11:00 turns back at KEPEZ TOKİ (11:20): it is off the road well before the full run would end.
   ck('the last trip ends where it turns back',
-     core.lastTripsOnRoad(entry, [T2], 11 * 60 + 15).length === 1 &&
-     core.lastTripsOnRoad(entry, [T2], 11 * 60 + 25).length === 0);
+     core.lastTripsOnRoad(entry, [T2], 11 * 60 + 15)[0]?.onSchedule === true &&
+     core.lastTripsOnRoad(entry, [T2], 11 * 60 + 25)[0]?.onSchedule === false);
   // A last trip from KEPEZ TOKİ is on the road from when it leaves there (12:00).
   const fromTokiLast = { name: 'T2 TEST', dir0: { label: 'MERKEZ', times: ['08:00'], trips: [{ time: '12:00', from: 'KEPEZ TOKİ', stops: [] }] } };
   ck('a last trip that starts down the line is on the road once it leaves its own first stop',
@@ -640,10 +649,17 @@ console.log('\n── recorded segment times ──\n');
   const real = JSON.parse(fs.readFileSync(new URL('../data/segment-times.json', import.meta.url)));
   const paths = core.getPathCache();
   const n = core.setSegmentModel(real, paths, { day: 'Mon-Thu' });
-  const valid = Object.values(real.routes).filter(r => r.use).length;
-  ck('every validated route in the shipped model attaches to its path', n === valid, `${n} of ${valid}`);
-  const g = paths.find(pe => pe.path.displayRouteCode === '11G' && pe.path.direction === '0').path, gs = g.busStopList;
+  // The model was recorded on the old network: a route attaches where its line
+  // still calls at the same stops in the same order.
+  const seqOf = p => p.busStopList.map(x => String(x.stopId)).join(',');
+  const same = Object.entries(real.routes).filter(([k, r]) => r.use && paths.some(pe =>
+    core._segCode(pe.path.displayRouteCode) === core._segCode(k.split('|')[0]) && seqOf(pe.path) === r.stops.join(','))).length;
+  ck('every validated route whose stops are unchanged attaches to its path', n === same && n >= 25, `${n} of ${same}`);
+  ck('old and new code spellings meet', core._segCode('11K-E') === core._segCode('Ç11K Ekspres')
+     && core._segCode('ÇT3E') === core._segCode('ÇT3 Ekspres') && core._segCode('ÇT3') !== core._segCode('ÇT3E'));
   const r = real.routes['11G|0'];
+  const g = paths.find(pe => pe.path.displayRouteCode === 'Ç11G' && seqOf(pe.path) === r.stops.join(','))?.path, gs = g?.busStopList || [];
+  ck('11G direction 0 is on the shipped network', gs.length > 1);
   let want = 0;
   for (let k = 0; k < gs.length - 1; k++) {
     const h = Math.floor((12 * 60 + want) / 60) % 24;

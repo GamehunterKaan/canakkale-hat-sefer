@@ -24,17 +24,17 @@ This app solves that.
 
 A dynamic tab row shows every day type the municipality's [line pages](https://ulasim.canakkale.bel.tr/hatlar) list: weekday and weekend timetables, plus line-specific ones such as Friday's, which replace those lines' weekday times on Fridays. The tab that matches today's date is preselected.
 
-Each tab lists all routes with departure times split by direction. On today's tab the next upcoming departure is highlighted in blue and past times are greyed out; other tabs show their times plain so they're usable for previewing future or past days.
+Each tab lists all routes with departure times split by direction. On today's tab the next upcoming departure is highlighted in amber and past times are greyed out; other tabs show their times plain so they're usable for previewing future or past days.
 
 Once a route's last departure has left, its card says whether that last bus is still on the road — from its live position when live tracking is on, else by the schedule — and marks its departure.
 
-Each card links to the municipality's printable timetable for that line and day (**📄 Belediye çizelgesi**), and, when live tracking is on, a **🚌 Canlı** button opens the live tracker for the line: its buses on the map with their heading, and a list of where each one is and how many stops it has left. Stop pages have the same button per line.
+When live tracking is on, each card has a **Canlı** button that opens the live tracker for the line: its buses on the map with their heading, and a list of where each one is and how many stops it has left. Stop pages have the same button per line.
 
 ![Schedule tab showing route cards with departure times](screenshots/seferler.png)
 
 ---
 
-### 🗺 Rota & Harita — Trip Planner & Map
+### 🗺 Rota — Trip Planner & Map
 
 Tap the map (or use GPS) to set your starting point and destination. The planner finds every direct route **and one-transfer trip** that connects them, sorted by **total ETA** — walking time + wait for the next bus + ride time + walking to destination.
 
@@ -42,11 +42,11 @@ Tap the map (or use GPS) to set your starting point and destination. The planner
 - **Real walking distances** — every walking segment uses Valhalla pedestrian routing, so which stops count as reachable and how long each walk takes reflect actual on-foot distances that cross roads and follow footpaths. The dashed lines on the map carry a duration + distance label, with a straight-line fallback when offline
 - **Taxi alternative** — every result list ends with a 🚕 taxi card showing the driving distance, time, and an approximate fare from the Çanakkale tariff. Tap it to draw the cab's route on the map
 - **Plan ahead** — use the time offset buttons (+30 dk, +1 sa, +2 sa) to plan for later
-- **Live bus positions** — when planning for now, the planner asks where each candidate line's buses are (one batched request) and lowers a wait when a bus you can still catch is closer than the timetable says. Live only ever lowers a wait, so a missing or slow answer leaves the timetable's result. A last bus running late is offered only if live shows it still coming. Cards with a live wait carry a **🔴 canlı** badge and the buses heading to your stop; the selected trip's buses are drawn on the map and refreshed every 15 s
+- **Live bus positions** — when planning for now, the planner asks where each candidate line's buses are (one batched request) and lowers a wait when a bus you can still catch is closer than the timetable says. Live only ever lowers a wait, so a missing or slow answer leaves the timetable's result. A last bus running late is offered only if live shows it still coming. Cards with a live wait carry a **Canlı** badge and the buses heading to your stop; the selected trip's buses are drawn on the map and refreshed every 15 s
 - **Arrival estimates from recorded travel times** — when a bus reaches your stop and how long the ride takes come from `data/segment-times.json`, a model of stop-to-stop times recorded from real buses, scaled by hour of day and day type, on the route directions where it beat the timetable and whose stops are unchanged; the rest use stop offsets derived from the municipality's timetables
 - **Today's timetable** — waits come from today's active timetable. On Bayram, Arefe, or any dated special day, the planner automatically consults the matching schedule instead of the regular weekday one
 - **Search for a place** — can't point at your destination because you don't know where it is? Search it by name and hand it to the planner in one tap (see **Yer Ara** below)
-- **Tap a stop to pick it** — while in Konum or Hedef pick mode, tapping any stop circle on the map snaps your pin to that stop exactly
+- **Tap a stop to pick it** — while picking Nereden or Nereye, tapping any stop circle on the map snaps your pin to that stop exactly
 - **Stop browser** — tap any stop on the map to see which routes serve it and when the next bus comes
 
 <p>
@@ -58,7 +58,7 @@ Tap the map (or use GPS) to set your starting point and destination. The planner
 
 ### 🔎 Yer Ara — Place Search
 
-A search bar sits over the map for the destinations you can't already point at. Type a venue, a shop, a street or a stop — *Container Hall*, *Migros*, *Kordon* — pick a result, and the map flies there and drops a pin. The card that opens names the nearest bus stop with its distance and hands the point straight to the planner as **📍 Buradan başla** or **🏁 Buraya git**.
+A search bar sits over the map for the destinations you can't already point at. Type a venue, a shop, a street or a stop — *Container Hall*, *Migros*, *Kordon* — pick a result, and the map flies there and drops a pin. The card that opens names the nearest bus stop with its distance and hands the point straight to the planner as **Buradan başla** or **Buraya git**.
 
 - **Two sources, merged into one list** — saved places, bus stops and 6,400+ local businesses and venues match instantly from a bundled index that needs **no network at all**; an online geocoder adds the streets and addresses a POI extract has no concept of. Results are de-duplicated across the two, Turkish-folded (`kordon` finds *Kordon*), and ranked so a place actually called *Container Hall* beats a long company name that merely contains the word
 - **Why bundle an index at all** — OpenStreetMap alone doesn't have most Turkish businesses. *Container Hall Çanakkale* — a real venue 129 m from a stop — has **zero** matches in raw OSM across the entire Çanakkale bbox, while [Overture Maps](https://overturemaps.org/) carries it at 0.99 confidence. So the app ships a monthly Overture extract next to the live geocoder
@@ -84,7 +84,7 @@ Tap any route to see a full breakdown:
 - Walk to destination
 - Total estimated journey time
 - Stop timeline, with 🚌 where a live bus is
-- **🧭 Start Trip** — launches guided turn-by-turn navigation for this trip (see below)
+- **Yola Çık** — launches guided turn-by-turn navigation for this trip (see below)
 
 ![Trip detail showing journey steps](screenshots/trip-detail.png)
 
@@ -92,7 +92,7 @@ Tap any route to see a full breakdown:
 
 ### 🧭 Start Trip — Guided Navigation
 
-From any trip detail, tap **🧭 Start Trip** to be guided through the journey one step at a time. The map clears to show **only the current segment** — no clutter from the full overview — while a bottom banner tells you what to do right now: walk to your stop → wait for the bus → ride → (transfer →) walk to your destination → arrived. Advance manually, or let GPS auto-advance as you reach each stop.
+From any trip detail, tap **Yola Çık** to be guided through the journey one step at a time. The map clears to show **only the current segment** — no clutter from the full overview — while a bottom banner tells you what to do right now: walk to your stop → wait for the bus → ride → (transfer →) walk to your destination → arrived. Advance manually, or let GPS auto-advance as you reach each stop.
 
 - **Adaptive ETA on every step** — a running "estimated arrival" that updates with the situation rather than a fixed guess. Walking uses your GPS distance, waiting counts down to the live bus heading to your stop (else the next scheduled one), and riding starts from the recorded travel times and then follows the pace stops are *actually* taking from your GPS (so a slow leg updates the estimate upward).
 - **Ride view** — the board → drop-off stop list with your current stop highlighted, and every stop on that leg drawn on the map.
@@ -106,7 +106,7 @@ From any trip detail, tap **🧭 Start Trip** to be guided through the journey o
 
 Save home, work, or any frequent destination — it appears as a dropdown next to the app title. Tap 📍 or 🏁 to instantly set it as your start or end point without touching the map.
 
-The planner also remembers your **last 5 destinations** as a chip row and offers a **⇄ Yön değiştir** button to swap origin and destination in place when both are set.
+The planner also remembers your **last 5 destinations** as a chip row and offers a swap button to switch origin and destination in place when both are set.
 
 ---
 
@@ -120,8 +120,8 @@ A dedicated bottom-tab for finding and managing stops without using the map.
 - **Yakındaki duraklar** — 8 nearest stops by haversine when GPS is granted, with distance shown on every row. Graceful fallback when location is denied.
 - **Route chips** — every stop row shows the colors of the lines that serve it, so you can pick the right stop at a glance.
 - **Detail view** — tap a stop to see when each route's next bus reaches that stop, per direction: a live bus on its way (stops away and minutes), else the next scheduled one (minutes and clock time). Sorted by soonest first and refreshed every 15 s while open.
-- **📍 Haritada göster** — drops a labelled pin for that exact stop on the planner map.
-- **🔗 Paylaş** — generates a `?stop=<id>` deep-link via the native share sheet or clipboard so others can open the same stop directly.
+- **Haritada göster** — drops a labelled pin for that exact stop on the planner map.
+- **Paylaş** — generates a `?stop=<id>` deep-link via the native share sheet or clipboard so others can open the same stop directly.
 
 ![Duraklar tab showing the stop hub with search, favorites, and nearby stops](screenshots/stops.png)
 

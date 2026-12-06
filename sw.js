@@ -1,7 +1,7 @@
 // Service worker — offline caching for app shell, JSON data, tiles.
 // Bump VERSION to invalidate every cache on the next activate.
 
-const VERSION     = 'v7';
+const VERSION     = 'v8';
 const SHELL_CACHE = `bm-shell-${VERSION}`;
 const DATA_CACHE  = `bm-data-${VERSION}`;
 const TILE_CACHE  = `bm-tiles-${VERSION}`;
@@ -87,7 +87,11 @@ async function cacheFirstTile(req) {
 async function networkFirstShell(req) {
   const cache = await caches.open(SHELL_CACHE);
   try {
-    const resp = await fetch(req);
+    // cache: 'no-cache' revalidates with the server instead of taking the
+    // browser's HTTP-cached copy (GitHub Pages sends max-age=600), so a deploy
+    // reaches the page on its next load rather than up to ten minutes later.
+    // A navigation request can't be cloned with options, hence the plain URL.
+    const resp = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' });
     if (resp.ok) cache.put(req, resp.clone());
     return resp;
   } catch {

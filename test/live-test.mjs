@@ -12,24 +12,26 @@ async function test(name, fn) {
 }
 
 // ── Worker ────────────────────────────────────────────────────────────────────
-const UP = 'https://ulasim.canakkale.bel.tr/api/hatlar/';
-function upstream(answers) {
+const UP = 'https://ulasim.canakkale.bel.tr/api/hatlar/', AG = 'https://ulasim.canakkale.bel.tr/api/rota/ag';
+// A stubbed municipality: `answers` per line (object, HTTP status, or Error);
+// `lines` = its line list (default: the lines answered), or a status/Error.
+function upstream(answers, { lines = Object.keys(answers), edgeCache = true } = {}) {
   const calls = [];
   const fetchImpl = async url => {
     calls.push(url);
-    const slug = url.slice(UP.length).split('/')[0];
-    const a = answers[slug];
+    const a = url === AG ? (Array.isArray(lines) ? { hatlar: lines.map(slug => ({ slug })) } : lines) : answers[url.slice(UP.length).split('/')[0]];
     if (a === undefined || a instanceof Error) throw a || new Error('no route');
     if (typeof a === 'number') return new Response('err', { status: a });
     return new Response(JSON.stringify(a), { headers: { 'Content-Type': 'application/json' } });
   };
   const store = new Map();
-  const cache = { match: async req => store.get(req.url)?.clone(), put: async (req, res) => { store.set(req.url, res); } };
-  return { calls, deps: { fetchImpl, cache }, store };
+  const cache = edgeCache ? { match: async req => store.get(req.url)?.clone(), put: async (req, res) => { store.set(req.url, res); } } : null;
+  const deps = { fetchImpl, cache, state: { memo: new Map(), lines: null }, now: 1e9 };
+  return { calls, vehicleCalls: () => calls.filter(u => u !== AG).length, deps };
 }
 const env = { ALLOWED_ORIGINS: 'https://17hatsefer.kaangultekin.net' };
-const req = (path, { origin = 'https://17hatsefer.kaangultekin.net', method = 'GET' } = {}) =>
-  new Request('https://live.example.workers.dev' + path, { method, headers: origin ? { Origin: origin } : {} });
+const req = (path, { origin = 'https://17hatsefer.kaangultekin.net', method = 'GET', ip } = {}) =>
+  new Request('https://live.example.workers.dev' + path, { method, headers: { ...(origin && { Origin: origin }), ...(ip && { 'CF-Connecting-IP': ip }) } });
 const sample = { araclar: [
   { id: 17019, yon: '0', lat: '40.093487', lng: 26.40939, aci: 0, engelli: true, isaretli: false, extra: 'x' },
   { id: '17078', yon: 1, lat: 40.144276, lng: 26.407362, aci: 'a', engelli: false },
@@ -50,22 +52,84 @@ await test('a line\'s vehicles are relayed normalised, with CORS for the app', a
   assert.ok(Number.isFinite(body.at));
 });
 
-await test('answers are shared through the cache', async () => {
+await test('only the app\'s pages (and localhost) are answered', async () => {
   const u = upstream({ c1: sample });
-  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
-  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
-  assert.equal(u.calls.length, 1);
-});
-
-await test('other origins get no CORS grant; localhost does', async () => {
-  const u = upstream({ c1: sample });
+  const none = await handle(req('/api/hatlar/c1/araclar', { origin: null }), env, {}, u.deps);
+  assert.equal(none.status, 403);
   const other = await handle(req('/api/hatlar/c1/araclar', { origin: 'https://evil.example' }), env, {}, u.deps);
+  assert.equal(other.status, 403);
   assert.equal(other.headers.get('Access-Control-Allow-Origin'), null);
+  assert.equal((await handle(req('/api/hatlar/c1/araclar', { origin: 'https://evil.example', method: 'OPTIONS' }), env, {}, u.deps)).status, 403);
+  assert.equal(u.calls.length, 0, 'refused before asking upstream');
   const dev = await handle(req('/api/hatlar/c1/araclar', { origin: 'http://localhost:8080' }), env, {}, u.deps);
+  assert.equal(dev.status, 200);
   assert.equal(dev.headers.get('Access-Control-Allow-Origin'), 'http://localhost:8080');
   const pre = await handle(req('/api/hatlar/c1/araclar', { method: 'OPTIONS' }), env, {}, u.deps);
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get('Access-Control-Allow-Origin'), env.ALLOWED_ORIGINS);
+});
+
+await test('each client IP is rate limited; without a limiter the worker still runs', async () => {
+  const u = upstream({ c1: sample });
+  const counts = new Map(), keys = [];
+  const limiter = { limit: async ({ key }) => { keys.push(key); const n = (counts.get(key) || 0) + 1; counts.set(key, n); return { success: n <= 2 }; } };
+  const e = { ...env, RATE_LIMITER: limiter };
+  const status = async ip => (await handle(req('/api/hatlar/c1/araclar', { ip }), e, {}, u.deps));
+  assert.equal((await status('1.1.1.1')).status, 200);
+  assert.equal((await status('1.1.1.1')).status, 200);
+  const over = await status('1.1.1.1');
+  assert.equal(over.status, 429);
+  assert.equal(over.headers.get('Retry-After'), '60');
+  assert.equal(over.headers.get('Access-Control-Allow-Origin'), env.ALLOWED_ORIGINS, 'the app can read the refusal');
+  assert.equal((await status('2.2.2.2')).status, 200, 'another address has its own count');
+  assert.deepEqual([...new Set(keys)], ['1.1.1.1', '2.2.2.2']);
+  const broken = { ...env, RATE_LIMITER: { limit: async () => { throw new Error('down'); } } };
+  assert.equal((await handle(req('/api/hatlar/c1/araclar'), broken, {}, u.deps)).status, 200, 'a failing limiter lets requests through');
+});
+
+await test('only the municipality\'s lines are relayed', async () => {
+  const u = upstream({ c1: sample, c960: sample }, { lines: ['c1', 'c960'] });
+  assert.equal((await handle(req('/api/hatlar/zz9/araclar'), env, {}, u.deps)).status, 404);
+  const { hatlar } = await (await handle(req('/api/araclar?hatlar=c1,zz9,c960'), env, {}, u.deps)).json();
+  assert.equal(hatlar.zz9, null, 'an unknown line answers null without failing the batch');
+  assert.ok(hatlar.c1 && hatlar.c960);
+  assert.equal(u.vehicleCalls(), 2, 'unknown lines never reach upstream');
+  assert.equal(u.calls.filter(c => c === AG).length, 1, 'the line list is read once');
+  // Re-read hourly; a failed read keeps the last good list and retries a minute later.
+  u.deps.now += 3600001;
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
+  assert.equal(u.calls.filter(c => c === AG).length, 2);
+});
+
+await test('without a line list (never read) well-formed names still work', async () => {
+  const u = upstream({ c1: sample }, { lines: 503 });
+  assert.equal((await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps)).status, 200);
+  const kept = upstream({ c1: sample }, { lines: ['c1'] });
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, kept.deps);
+  kept.deps.fetchImpl = (f => async url => url === AG ? new Response('x', { status: 500 }) : f(url))(kept.deps.fetchImpl);
+  kept.deps.now += 3600001;
+  assert.equal((await handle(req('/api/hatlar/zz9/araclar'), env, {}, kept.deps)).status, 404, 'a failed re-read keeps the last list');
+});
+
+await test('each instance reuses a line\'s answer for 10 s, even without the edge cache', async () => {
+  const u = upstream({ c1: sample, c5: 500 }, { edgeCache: false });
+  await Promise.all([1, 2, 3].map(() => handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps)));
+  await handle(req('/api/araclar?hatlar=c1'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 1, 'concurrent and repeated requests share one upstream call');
+  await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
+  await handle(req('/api/hatlar/c5/araclar'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 2, 'a failure is remembered too');
+  u.deps.now += 10001;
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 3, 'then asked again');
+});
+
+await test('answers are shared through the edge cache across instances', async () => {
+  const u = upstream({ c1: sample });
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
+  u.deps.state = { memo: new Map(), lines: null };   // another instance, same location
+  await handle(req('/api/hatlar/c1/araclar'), env, {}, u.deps);
+  assert.equal(u.vehicleCalls(), 1);
 });
 
 await test('only the vehicle endpoint is relayed, for well-formed lines', async () => {
@@ -90,6 +154,7 @@ await test('a batch answers every line, null for the ones upstream failed', asyn
   assert.equal(hatlar.c960, null);
   assert.equal(hatlar.ct3, null);
   assert.equal(hatlar.c5, null);
+  u.deps.now += 10001;
   assert.equal((await handle(req('/api/hatlar/c960/araclar'), env, {}, u.deps)).status, 502);
 });
 

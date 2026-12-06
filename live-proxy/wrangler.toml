@@ -3,10 +3,24 @@ main = "worker.js"
 compatibility_date = "2025-06-01"
 
 [vars]
-# Origins whose pages may read the answers. http://localhost:<port> is always
-# allowed, for local development.
+# Origins whose pages may use the worker. http://localhost:<port> is always
+# allowed, for local development. Requests from anywhere else get 403.
 ALLOWED_ORIGINS = "https://17hatsefer.kaangultekin.net"
 
+# Per client IP, per Cloudflare location: 120 requests a minute. One person
+# with a line on screen sends about 4 a minute, so this leaves room for many
+# people behind one shared address (campus Wi-Fi, mobile carrier NAT).
+# namespace_id: any positive integer unique in your Cloudflare account.
+# If your plan does not offer rate limiting, delete this block; the worker
+# then runs without it.
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "17001"
+
+  [ratelimits.simple]
+  limit = 120
+  period = 60
+
 # Serve it from a domain in your Cloudflare account so the 10 s edge cache
-# applies (on a *.workers.dev address every request goes upstream):
+# applies (on a *.workers.dev address it does not):
 # routes = [{ pattern = "live.example.com", custom_domain = true }]

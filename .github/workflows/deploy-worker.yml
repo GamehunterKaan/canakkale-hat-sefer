@@ -1,0 +1,64 @@
+name: Deploy Live Proxy
+
+# Deploys live-proxy/ (the Cloudflare Worker behind live bus positions) when
+# it changes on main, after its tests pass. Needs the repository secret
+# CLOUDFLARE_API_TOKEN (Cloudflare's "Edit Cloudflare Workers" token
+# template). Without it the deploy is skipped, not failed. If the token can
+# reach more than one Cloudflare account, also set the repository variable
+# CLOUDFLARE_ACCOUNT_ID.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'live-proxy/**'
+      - '.github/workflows/deploy-worker.yml'
+  workflow_dispatch:          # manual deploy from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-live-proxy
+  cancel-in-progress: false   # never cut a deploy short; the next one follows
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Worker and live tests (offline)
+        run: node test/live-test.mjs
+
+      - name: No Cloudflare token yet
+        if: env.CLOUDFLARE_API_TOKEN == ''
+        run: echo "::warning::CLOUDFLARE_API_TOKEN is not set; skipping the worker deploy. Add it under Settings → Secrets and variables → Actions."
+
+      - name: Deploy to Cloudflare
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        working-directory: live-proxy
+        env:
+          ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -n "$ACCOUNT_ID" ]; then export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID"; fi
+          npx --yes wrangler@4 deploy
+
+      # The deployed worker answers the site, with the fields the app reads.
+      - name: Smoke test
+        if: env.CLOUDFLARE_API_TOKEN != ''
+        run: |
+          for i in 1 2 3; do
+            body="$(curl -sf -m 20 -H 'Origin: https://17hatsefer.kaangultekin.net' 'https://17hatsefer-live.kaangultekin.net/api/araclar?hatlar=c9')" \
+              && echo "$body" | jq -e '.hatlar | has("c9")' >/dev/null && echo "$body" | jq -e '.now | numbers' >/dev/null \
+              && { echo "Worker answers: $body"; exit 0; }
+            sleep 10
+          done
+          echo "::error::The deployed worker did not answer as expected."
+          exit 1

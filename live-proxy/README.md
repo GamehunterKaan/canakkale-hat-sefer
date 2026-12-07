@@ -33,6 +33,13 @@ npx wrangler login
 npx wrangler deploy
 ```
 
+After that first deploy, changes deploy themselves: the **Deploy Live Proxy**
+workflow (`.github/workflows/deploy-worker.yml`) runs the tests, deploys and
+checks the live worker whenever `live-proxy/` changes on `main`. It needs the
+repository secret `CLOUDFLARE_API_TOKEN` (Cloudflare → My Profile → API
+Tokens → the "Edit Cloudflare Workers" template); until it is set the deploy
+is skipped. Run it by hand from the Actions tab to redeploy without a change.
+
 The worker answers on `https://17hatsefer-live.kaangultekin.net` (the `routes`
 line in `wrangler.toml`; Cloudflare creates its DNS record and certificate on
 deploy, so the `kaangultekin.net` zone must be in the same Cloudflare account)

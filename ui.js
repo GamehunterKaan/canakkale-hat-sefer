@@ -2804,8 +2804,13 @@ function showTrackPanel() {
   cont.innerHTML = html;
 }
 
+// Quick retries left before a failed load shows "could not load": the first
+// request after a quiet spell can be slow at the proxy, the next is not.
+let _trackQuickRetries = 0;
+const TRACK_QUICK_RETRY_MS = 3000;
 async function selectTrackPath(idx, refreshOnly = false) {
   if (!trackedPaths[idx]) return;
+  if (!refreshOnly) _trackQuickRetries = 2;
   trackedPathIdx = idx;
   const gen = ++_trackGen;
   trackedPaths.forEach((_, i) => document.getElementById('tdb-'+i)?.classList.toggle('active', i === idx));
@@ -2829,6 +2834,13 @@ async function selectTrackPath(idx, refreshOnly = false) {
   }
   const [buses] = await liveFor([pe.path]);
   if (gen !== _trackGen || !trackedPaths.length) return;
+  if (!buses && _trackQuickRetries > 0) {
+    // Keep what is on screen ("loading…" or the last buses) and ask again soon.
+    _trackQuickRetries--;
+    setTimeout(() => { if (gen === _trackGen && trackedPaths.length) selectTrackPath(idx, true); }, TRACK_QUICK_RETRY_MS);
+    return;
+  }
+  if (buses) _trackQuickRetries = 2;
   drawBuses(buses || [], hex, pe.path.displayRouteCode, pe.path.busStopList);
   renderTrackBuses(buses, pe, hex);
   const el = document.getElementById('track-refresh');

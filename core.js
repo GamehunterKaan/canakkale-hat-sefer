@@ -987,12 +987,13 @@ export const setLiveApiBase = base => { _liveBase = (base || '').replace(/\/+$/,
 const _liveCache = new Map();    // slug → { at, promise → araclar[] | null }
 const _liveLastGood = new Map(); // slug → { at, list }: the line's last real answer
 const LIVE_HOLD_MS = 45000;      // a failed refresh shows that answer while it is this young
+const LIVE_FAIL_REUSE_MS = 2000; // a failure is reused this long (not maxAgeMs): retry soon
 
 // The vehicles of several lines, batched through the worker: Map(slug →
 // vehicles[] | null). null = unknown (live off, offline, the line failed) —
 // never throws, so every caller degrades to the timetable. Answers younger
-// than maxAgeMs are reused, failures included, so a dead worker is not
-// asked again on every paint. The municipality now and then drops a request:
+// than maxAgeMs are reused (failures for LIVE_FAIL_REUSE_MS), so a dead
+// worker is not asked again on every paint but a hiccup is retried soon. The municipality now and then drops a request:
 // a line that answered within LIVE_HOLD_MS keeps that answer through it
 // rather than flashing "could not load".
 export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxAgeMs = 8000, now = Date.now() } = {}) {
@@ -1014,15 +1015,20 @@ export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxA
         return body?.hatlar || null;
       } catch { return null; } finally { clearTimeout(timer); }
     })();
-    for (const s of chunk) _liveCache.set(s, { at: now, promise: batch.then(h => {
-      if (Array.isArray(h?.[s]?.araclar)) {
-        const seenAt = h[s].seenAt ?? now, list = h[s].araclar.map(v => ({ ...v, seenAt }));
-        _liveLastGood.set(s, { at: now, list });
-        return list;
-      }
-      const held = _liveLastGood.get(s);
-      return held && now - held.at < LIVE_HOLD_MS ? held.list : null;
-    }) });
+    for (const s of chunk) {
+      const entry = { at: now };
+      _liveCache.set(s, entry);
+      entry.promise = batch.then(h => {
+        if (Array.isArray(h?.[s]?.araclar)) {
+          const seenAt = h[s].seenAt ?? now, list = h[s].araclar.map(v => ({ ...v, seenAt }));
+          _liveLastGood.set(s, { at: now, list });
+          return list;
+        }
+        entry.at = Math.min(entry.at, now - maxAgeMs + LIVE_FAIL_REUSE_MS);
+        const held = _liveLastGood.get(s);
+        return held && now - held.at < LIVE_HOLD_MS ? held.list : null;
+      });
+    }
   }
   const lists = await Promise.all(want.map(s => _liveCache.get(s).promise));
   return new Map(want.map((s, i) => [s, lists[i]]));

@@ -83,17 +83,52 @@ const shared = newState();
 
 // The municipality's line slugs, as a Set; null when never read successfully
 // (then any well-formed name is let through, so live keeps working).
-async function knownLines(state, now, fetchImpl) {
+//
+// A request never waits for the municipality's list: from Cloudflare it can
+// take seconds, and the first request of an instance used to time out in
+// the app waiting for list + vehicles. With nothing in this instance, the
+// list comes from the location's edge cache (another instance read it), or
+// the request is let through while the list is read in the background.
+async function knownLines(state, now, ctx, deps) {
   const l = state.lines;
   if (l && now < l.until) return l.set;
   // Claim the re-read so concurrent requests don't each start one: until it
   // lands they use the list there is (none at all: let through). A re-read
   // that fails, or whose request is cancelled, is tried again a minute later.
   state.lines = { until: now + LINES_RETRY_MS, set: l?.set ?? null };
+  if (!l?.set) {
+    const cached = await edgeLinesGet(deps);
+    if (cached) return (state.lines = { until: now + LINES_TTL_MS, set: cached }).set;
+  }
+  const read = readLines(state, now, ctx, deps);
+  if (ctx?.waitUntil) ctx.waitUntil(read); else await read;
+  return state.lines.set;
+}
+
+async function readLines(state, now, ctx, deps) {
+  const { cache = globalThis.caches?.default, fetchImpl = fetch } = deps;
   const data = await fetchUpstream(`${UPSTREAM}/api/rota/ag`, fetchImpl);
   const slugs = (Array.isArray(data?.hatlar) ? data.hatlar : []).map(h => h?.slug).filter(s => typeof s === 'string' && SLUG.test(s));
-  if (slugs.length) state.lines = { until: now + LINES_TTL_MS, set: new Set(slugs) };
-  return state.lines.set;
+  if (!slugs.length) return;
+  state.lines = { until: now + LINES_TTL_MS, set: new Set(slugs) };
+  if (cache) {
+    try {
+      await cache.put(LINES_KEY(), new Response(JSON.stringify(slugs), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${LINES_TTL_MS / 1000}` } }));
+    } catch (e) { console.error('edge cache write lines', e); }
+  }
+}
+
+const LINES_KEY = () => new Request(`${UPSTREAM}/api/rota/ag?slugs`);
+async function edgeLinesGet({ cache = globalThis.caches?.default }) {
+  if (!cache) return null;
+  try {
+    const res = await cache.match(LINES_KEY());
+    const slugs = res && await res.json();
+    return Array.isArray(slugs) && slugs.length ? new Set(slugs.filter(s => typeof s === 'string' && SLUG.test(s))) : null;
+  } catch (e) {
+    console.error('edge cache read lines', e);
+    return null;
+  }
 }
 
 // One line's vehicles: null when the upstream fails or answers something that
@@ -260,7 +295,7 @@ export async function handle(request, env = {}, ctx = {}, deps = {}) {
   const one = /^\/api\/hatlar\/([^/]+)\/araclar\/?$/.exec(url.pathname);
   if (one) {
     if (!SLUG.test(one[1])) return json({ error: 'bad line' }, 400, cors);
-    const known = await knownLines(state, now, fetchImpl);
+    const known = await knownLines(state, now, ctx, deps);
     if (known && !known.has(one[1])) return json({ error: 'unknown line' }, 404, cors);
     const data = await lineVehicles(one[1], ctx, deps);
     // `now` lets the app tell how old `at` is without trusting its own clock.
@@ -273,7 +308,7 @@ export async function handle(request, env = {}, ctx = {}, deps = {}) {
       return json({ error: `hatlar: 1-${MAX_LINES} line slugs, comma separated` }, 400, cors);
     // A line the worker does not know yet (the app's data may be newer than
     // its hourly list) answers null rather than failing the whole batch.
-    const known = await knownLines(state, now, fetchImpl);
+    const known = await knownLines(state, now, ctx, deps);
     const lists = await Promise.all(slugs.map(s => !known || known.has(s) ? lineVehicles(s, ctx, deps) : null));
     const errors = Object.fromEntries(slugs.filter((s, i) => lists[i] === null && state.errors?.has(s)).map(s => [s, state.errors.get(s)]));
     return json({ hatlar: Object.fromEntries(slugs.map((s, i) => [s, lists[i]])), now: Date.now(), ...(Object.keys(errors).length && { errors }) }, 200, { ...cors, ...cacheControl });

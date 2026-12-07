@@ -138,6 +138,7 @@ await test('a recent answer is served at once while a fresh one is fetched in th
   let gate = null;                       // while set, upstream waits for it
   u.deps.fetchImpl = async url => { if (gate) await gate.promise; return real(url); };
   const hold = () => { let open; gate = { promise: new Promise(r => { open = r; }), open }; };
+  u.deps.state.lines = { until: Infinity, set: new Set(['c9']) };
   const pending = [], ctx = { waitUntil: p => pending.push(p) };
   const ask = async () => (await (await handle(req('/api/araclar?hatlar=c9'), env, ctx, u.deps)).json()).hatlar.c9;
   assert.equal((await ask()).araclar.length, 2, 'cold: waits for upstream');
@@ -156,6 +157,28 @@ await test('a recent answer is served at once while a fresh one is fetched in th
   u.deps.now += 61000;
   u.deps.fetchImpl = async () => { throw new Error('down'); };
   assert.equal(await ask(), null, 'nothing older than a minute is passed off as live');
+});
+
+await test('a request never waits for the line list', async () => {
+  // Reading the municipality's list can take seconds from Cloudflare; the
+  // first request of an instance used to wait for it and then for the
+  // vehicles, and time out in the app.
+  const u = upstream({ c1: sample });
+  const real = u.deps.fetchImpl;
+  let release;
+  const listGate = new Promise(r => { release = r; });
+  u.deps.fetchImpl = async url => { if (url === AG) await listGate; return real(url); };
+  const pending = [], ctx = { waitUntil: p => pending.push(p) };
+  const res = await handle(req('/api/hatlar/c1/araclar'), env, ctx, u.deps);
+  assert.equal(res.status, 200, 'answered while the list is still loading');
+  release();
+  await Promise.all(pending);
+  assert.ok(u.deps.state.lines.set.has('c1'), 'the list arrives in the background');
+  // A new instance at the same location takes the list from the edge cache.
+  u.deps.state = { memo: new Map(), lines: null };
+  u.deps.now += 20000;
+  assert.equal((await handle(req('/api/hatlar/zz9/araclar'), env, ctx, u.deps)).status, 404, 'known at once');
+  assert.equal(u.calls.filter(c => c === AG).length, 1, 'read from upstream once');
 });
 
 await test('a request never waits on another request\'s fetch', async () => {
@@ -300,10 +323,13 @@ await test('live is off until a proxy is configured, and then batches its reques
   assert.ok(calls[0].startsWith('https://live.example/api/araclar?hatlar=l0,l1,'));
   assert.equal(got.get('l3')[0].id, 'l3');
   assert.equal(got.get('dead'), null);
-  await core.fetchLiveLines(['l3', 'dead'], { fetchImpl, now: 5000 });
+  await core.fetchLiveLines(['l3', 'dead'], { fetchImpl, now: 2500 });
   assert.equal(calls.length, 2, 'recent answers (failures too) are reused');
+  await core.fetchLiveLines(['l3', 'dead'], { fetchImpl, now: 5000 });
+  assert.equal(calls.length, 3, 'a failure only briefly');
+  assert.ok(calls[2].endsWith('hatlar=dead'), 'the good answer is still reused');
   await core.fetchLiveLines(['l3'], { fetchImpl, now: 20000 });
-  assert.equal(calls.length, 3, 'stale ones are asked again');
+  assert.equal(calls.length, 4, 'stale ones are asked again');
   const down = await core.fetchLiveLines(['x'], { fetchImpl: async () => { throw new Error('offline'); }, now: 30000 });
   assert.equal(down.get('x'), null, 'never throws');
   // A line that answered recently keeps that answer through a failed refresh…

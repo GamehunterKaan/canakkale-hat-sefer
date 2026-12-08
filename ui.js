@@ -418,7 +418,8 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
     const ktRoute    = kentkartRouteMap && (entry.code ? kentkartRouteMap.get(entry.code.toUpperCase()) : isExpress
       ? [...kentkartRouteMap.values()].find(r => expressBase(r.displayRouteCode) === schedCodeNorm(pdfCode))
       : kentkartRouteMap.get(pdfCode.toUpperCase()) || kentkartRouteMap.get(baseCode));
-    const hexColor   = ktRoute?.routeColor?.replace('#','').padStart(6,'0') || '252d40';
+    // Timetable-only lines (not in the route network) carry their own color.
+    const hexColor   = (ktRoute?.routeColor || entry.color)?.replace('#','').padStart(6,'0') || '252d40';
     const textColor  = (() => {
       const r=parseInt(hexColor.slice(0,2),16), g=parseInt(hexColor.slice(2,4),16), b=parseInt(hexColor.slice(4,6),16);
       return (r*299+g*587+b*114)/1000 > 145 ? '#000' : '#fff';
@@ -430,8 +431,9 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
     const displayName = esc(pdfDest || name);
     // Live tracker for the line, when live positions are available.
     // (trackRoute waits for the route data itself, so the button does not
-    // depend on the planner having loaded it yet.)
-    const liveBtn = liveEnabled() && (entry.slug || getPathCache().some(pe => pe.path.displayRouteCode === displayCode))
+    // depend on the planner having loaded it yet.) Timetable-only lines have
+    // no route or live feed.
+    const liveBtn = liveEnabled() && !entry.timetableOnly && (entry.slug || getPathCache().some(pe => pe.path.displayRouteCode === displayCode))
       ? '<button class="sched-track-btn" onclick="event.stopPropagation();trackRoute(\'' + esc(displayCode) + '\')">'
         + t('canli') + '</button>' : '';
     // A day-of-week timetable for this line: in force today, or a link to it.

@@ -10,7 +10,7 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
-import { NETWORK_URL, LINES_PAGE, lineUrl, requestText, buildNetwork, parseLinePage, buildSchedules,
+import { NETWORK_URL, LINES_PAGE, lineUrl, requestText, buildNetwork, parseLinePage, parseLinesIndex, flightData, buildSchedules,
   validateSchedules } from './ulasim.mjs';
 
 const HEARTBEAT_MS = 12 * 60 * 60 * 1000;
@@ -87,16 +87,46 @@ export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp
   }
 
   if (network) {
+    // ── Line index: lines with a page but no place in the network ──
+    // (ÇT3 Ekspres; student lines). Their timetables are published on their
+    // own; one whose page has no timetable yet is skipped, not an error.
+    const known = new Set(network.routes.map(r => r.slug)), knownCodes = new Set(network.routes.map(r => r.displayRouteCode));
+    let extra = [];
+    const indexSource = { id: 'lines-index', label: 'Hat listesi', url: LINES_PAGE };
+    report.sources.push(indexSource);
+    try {
+      const html = await fetchText(LINES_PAGE);
+      indexSource.fetched = true;
+      writeFileSync(join(diagnosticsDir, 'lines-index.html'), html);
+      extra = parseLinesIndex(html).filter(l => !known.has(l.slug) && !knownCodes.has(l.code));
+      indexSource.sha256 = sha256(stable(extra));
+      indexSource.state = 'ok';
+    } catch (e) {
+      indexSource.state = 'error';
+      indexSource.error = e.message;
+      report.errors.push(`line index: ${e.message}`);
+      // Keep publishing the extra lines last seen, from their last timetables.
+      const seen = new Map();
+      for (const sched of previous?.schedules || []) for (const r of Object.values(sched.routes))
+        if (r.timetableOnly && !seen.has(r.slug)) seen.set(r.slug, { slug: r.slug, code: r.code, name: r.name, color: r.color });
+      extra = [...seen.values()];
+    }
+
     // ── Line pages ──
     const lines = new Map(), failed = new Set();
-    for (const route of network.routes) {
+    for (const route of [...network.routes, ...extra.map(x => ({ slug: x.slug, displayRouteCode: x.code, extra: true }))]) {
       const url = lineUrl(route.slug), source = { id: route.slug, label: route.displayRouteCode, url };
       report.sources.push(source);
-      log(`Checking ${route.displayRouteCode}: ${url}`);
+      log(`Checking ${route.displayRouteCode}${route.extra ? ' (not in the network)' : ''}: ${url}`);
       try {
         const html = await fetchText(url);
         source.fetched = true;
         writeFileSync(join(diagnosticsDir, `line-${route.slug}.html`), html);
+        if (route.extra && !flightData(html).includes('{"tablolar"')) {
+          // "Bu hat için sefer saatleri henüz eklenmedi": nothing to publish.
+          source.state = 'ok';
+          continue;
+        }
         const page = parseLinePage(html, route.slug);
         source.sha256 = sha256(stable(page.tablolar));
         lines.set(route.slug, page);
@@ -110,7 +140,7 @@ export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp
       }
     }
     try {
-      let { schedules, warnings } = buildSchedules(network, lines);
+      let { schedules, warnings } = buildSchedules(network, lines, extra);
       report.warnings.push(...warnings);
       // A misread page fails like an unreadable one.
       for (const { slug, message } of lostDirections(schedules, previous?.schedules)) {
@@ -121,7 +151,7 @@ export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp
       }
       // Failed lines keep their last verified timetables, per day type.
       for (const slug of failed) {
-        const code = network.routes.find(r => r.slug === slug)?.displayRouteCode;
+        const code = network.routes.find(r => r.slug === slug)?.displayRouteCode ?? extra.find(x => x.slug === slug)?.code;
         for (const schedule of schedules) {
           delete schedule.routes[code];
           const kept = previous?.schedules?.find(p => p.id === schedule.id)?.routes?.[code];

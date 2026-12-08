@@ -182,6 +182,7 @@ Everything runs in the browser. No backend, no database, no user accounts. The h
 
 - **The network** (`/api/rota/ag`) — every line with its colour, both directions' stops in order and their drawn shapes → `data/stops.json`.
 - **The timetables** — each line's page (`/hatlar/<line>`) carries its tables per day type and direction, with the stop each column times. Each table is matched to the network direction whose stops its columns follow, so a line's timetable is always the one for the way it runs. Trip notes ("…'dan hareket: 07:20", "… kadar gider") become trips that start or end away from the terminal → `data/schedule.json`. Stop-to-stop offsets for arrival estimates are the median gaps between the timetables' timed stops, spread over the stops in between by distance.
+- **Timetable-only lines** — lines the [line list](https://ulasim.canakkale.bel.tr/hatlar) shows but the network does not (ÇT3 Ekspres) have their timetables published on their own, with the list's colour, and no route, planner entry or live tracking. Listed lines whose page has no timetable yet (OGR1, OGR2) are skipped until it does.
 
 Requests bypass caches and have up to three bounded attempts with two- and four-second retry delays, timeouts and size limits. A page that is not in the shape the builder knows (no timetable data, unknown day types or directions, columns and times that do not line up, invalid clock times) fails loudly rather than publishing an empty timetable. There is no force option to bypass validation.
 

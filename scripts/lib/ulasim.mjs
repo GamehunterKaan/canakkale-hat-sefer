@@ -143,6 +143,27 @@ export function parseLinePage(html, slug = '') {
   return { tablolar: data.tablolar, tipler: data.tipler, renk: data.renk, upcoming };
 }
 
+// ── Line index (/hatlar) ─────────────────────────────────────────────────────
+// Every line the site lists: [{ slug, code, name, color }]. It lists a few the
+// network (/api/rota/ag) does not have, such as ÇT3 Ekspres and the student
+// lines: those have no stops or route on the map, only a page (some with a
+// timetable). Throws when the page no longer looks like a list of lines.
+export function parseLinesIndex(html) {
+  const text = s => s.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"')
+    .replace(/\s+/g, ' ').trim();
+  const lines = [];
+  for (const m of html.matchAll(/<a\b[^>]*href="\/hatlar\/([a-z0-9-]+)"[^>]*>([\s\S]*?)<\/a>/g)) {
+    const [, slug, body] = m;
+    if (lines.some(l => l.slug === slug)) continue;
+    const badge = /<span[^>]*style="[^"]*background-color:\s*(#[0-9a-f]{6})[^"]*"[^>]*>([\s\S]*?)<\/span>/i.exec(body);
+    const name = /<p[^>]*>([\s\S]*?)<\/p>/.exec(body);
+    if (!badge || !text(badge[2])) continue;
+    lines.push({ slug, code: text(badge[2]), name: name ? text(name[1]) : '', color: badge[1].toLowerCase() });
+  }
+  if (lines.length < 5) throw new Error(`Line index lists ${lines.length} lines`);
+  return lines;
+}
+
 // ── Network → stops.json ────────────────────────────────────────────────────
 const hex6 = c => /^#?[0-9a-f]{6}$/i.test(c || '') ? c.replace('#', '').toUpperCase() : null;
 const textOn = h => { const n = parseInt(h, 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 145 ? '000000' : 'FFFFFF'; };
@@ -361,8 +382,11 @@ const jsDay = d => d % 7;
 // Every line's page → the schedules: one per day type the site lists
 // (Hafta İçi, Hafta Sonu, and route-specific ones such as Cuma that replace
 // those lines on their days). Also fills each path's arrival offsets from its
-// timetable. `lines`: Map(slug → parsed page).
-export function buildSchedules(network, lines) {
+// timetable. `lines`: Map(slug → parsed page). `extra`: lines with a page but
+// no place in the network ([{ slug, code, name, color }] from the index):
+// their timetables are published as timetable-only entries (`timetableOnly`,
+// with their own `color`), which nothing can place on the map.
+export function buildSchedules(network, lines, extra = []) {
   const warnings = [];
   const tipler = new Map();
   for (const page of lines.values()) for (const tip of page.tipler) if (!tipler.has(tip.kod)) tipler.set(tip.kod, tip);
@@ -380,15 +404,20 @@ export function buildSchedules(network, lines) {
   const ids = new Set();
   for (const s of schedules) { if (ids.has(s.id)) throw new Error(`Two day types are both ${s.id}`); ids.add(s.id); }
 
-  for (const route of network.routes) {
+  const known = new Set(network.routes.map(r => r.displayRouteCode));
+  const all = [...network.routes, ...extra.filter(x => !known.has(x.code))
+    .map(x => ({ displayRouteCode: x.code, slug: x.slug, name: x.name || x.code, color: x.color, timetableOnly: true }))];
+  for (const route of all) {
     const page = lines.get(route.slug);
     if (!page) continue;
     const paths = network.paths.filter(p => p.route.slug === route.slug).map(p => p.path);
     for (const schedule of schedules) {
       const tables = page.tablolar.filter(t => t.gun === schedule.gun && t.seferler.length);
       if (!tables.length) continue;
-      const entry = { name: route.name, code: route.displayRouteCode, slug: route.slug, url: printUrl(route.slug, schedule.gun) };
-      const dirs = alignTables(tables, paths);
+      const entry = { name: route.name, code: route.displayRouteCode, slug: route.slug, url: printUrl(route.slug, schedule.gun),
+        ...(route.timetableOnly && { timetableOnly: true, ...(route.color && { color: route.color }) }) };
+      // Without network directions to match, the site's own: gidiş, dönüş.
+      const dirs = paths.length ? alignTables(tables, paths) : new Map(tables.map(t => [t, t.yon === 'donus' ? '1' : '0']));
       for (const table of tables) {
         const yon = dirs.get(table), key = yon === '1' ? 'dir1' : 'dir0';
         if (entry[key]) { warnings.push(`${route.displayRouteCode} ${schedule.gun}: two tables for direction ${yon}`); continue; }

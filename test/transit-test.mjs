@@ -3,14 +3,17 @@
 // what they publish. Run by `node scripts/fetch-transit.mjs --self-test`.
 //
 // Fixtures: test/fixtures/ulasim/ holds the municipality site as it was read
-// on 2026-12-06 — the network (/api/rota/ag) and every line page (/hatlar/<slug>).
+// on 2026-12-06 — the network (/api/rota/ag) and every line page (/hatlar/<slug>)
+// — and, read on 2026-12-08, the line index (/hatlar, index.html.gz) and the
+// pages of the lines it lists beyond the network (extra-<slug>.html.gz: ÇT3
+// Ekspres, with a weekday timetable; OGR1 and OGR2, with none yet).
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import vm from 'node:vm';
-import { NETWORK_URL, LINES_PAGE, lineUrl, printUrl, parseLinePage, buildNetwork, buildSchedules,
+import { NETWORK_URL, LINES_PAGE, lineUrl, printUrl, parseLinePage, parseLinesIndex, buildNetwork, buildSchedules,
   validateSchedules, jsonObjectAt, cleanColumn, tableToBlock } from '../scripts/lib/ulasim.mjs';
 import { refreshTransit, sameData, lostDirections } from '../scripts/lib/transit-refresh.mjs';
 import { scheduleHealth, STR, scheduleForDay, createT, schedDepartures, _schedFrame, _tmMin,
@@ -27,6 +30,9 @@ const gz = name => gunzipSync(readFileSync(new URL(name, FIX))).toString('utf8')
 const networkText = gz('network.json.gz');
 const slugs = readdirSync(FIX).map(f => f.match(/^line-(.+)\.html\.gz$/)?.[1]).filter(Boolean).sort();
 const pages = new Map(slugs.map(s => [s, gz(`line-${s}.html.gz`)]));
+const indexHtml = gz('index.html.gz');
+const extraSlugs = readdirSync(FIX).map(f => f.match(/^extra-(.+)\.html\.gz$/)?.[1]).filter(Boolean).sort();
+const extraPages = new Map(extraSlugs.map(s => [s, gz(`extra-${s}.html.gz`)]));
 const departures = d => [...new Set([...(d?.times || []), ...(d?.trips || []).filter(t => t.from).map(t => t.time)])];
 
 const root = mkdtempSync(join(tmpdir(), 'transit-test-'));
@@ -150,9 +156,12 @@ try {
         if (state.fail.has(url)) throw new Error('Injected fetch failure');
         if (state.override.has(url)) return state.override.get(url);
         if (url === NETWORK_URL) return networkText;
+        if (url === LINES_PAGE) return indexHtml;
         const slug = slugs.find(s => lineUrl(s) === url);
-        if (!slug) throw new Error('Unexpected URL ' + url);
-        return pages.get(slug);
+        if (slug) return pages.get(slug);
+        const extra = extraSlugs.find(s => lineUrl(s) === url);
+        if (!extra) throw new Error('Unexpected URL ' + url);
+        return extraPages.get(extra);
       } };
     const run = extra => refreshTransit({ ...options, ...extra });
     const read = name => JSON.parse(readFileSync(join(options.outputDir, name), 'utf8'));
@@ -168,12 +177,67 @@ try {
     const status = h.read('schedule-status.json');
     assert.equal(status.state, 'ok');
     assert.equal(status.sourcePage, LINES_PAGE);
-    assert.equal(status.sources.length, 18);
-    assert.ok(status.sources.every(s => s.state === 'ok' && /^[0-9a-f]{64}$/.test(s.sha256)));
+    // network + line index + 17 network lines + ÇT3 Ekspres, OGR1, OGR2
+    assert.equal(status.sources.length, 22);
+    // OGR1 and OGR2 have no timetable yet: checked, nothing to fingerprint.
+    assert.ok(status.sources.every(s => s.state === 'ok' && (/^ogr/.test(s.id) || /^[0-9a-f]{64}$/.test(s.sha256))));
     assert.ok(status.upcoming?.length);
     assert.equal(h.read('schedule.json').schedules.length, schedules.length);
     assert.equal(h.read('stops.json').routes.length, 17);
     assert.ok(existsSync(join(h.options.diagnosticsDir, 'report.json')));
+  });
+
+  await test('the line index lists every line, with its code, name and color', () => {
+    const index = parseLinesIndex(indexHtml);
+    assert.equal(index.length, 20);
+    assert.deepEqual(index.filter(l => !slugs.includes(l.slug)).map(l => l.slug).sort(), extraSlugs);
+    assert.deepEqual(index.find(l => l.slug === 'ct3-ekspres'),
+      { slug: 'ct3-ekspres', code: 'ÇT3 Ekspres', name: 'Eski Hastane– M.A.E. Devlet Hastanesi', color: '#acaaaa' });
+    assert.ok(index.every(l => l.code && l.name && /^#[0-9a-f]{6}$/i.test(l.color)), 'every line is complete');
+    assert.throws(() => parseLinesIndex('<html>maintenance</html>'));
+  });
+
+  await test('lines outside the network are published as timetable-only', async () => {
+    const h = harness();
+    const r = await h.run();
+    assert.equal(r.ok, true, r.report.errors.join('\n'));
+    const published = h.read('schedule.json').schedules;
+    const day = published.find(s => s.id === 'weekday');
+    const e = day.routes['ÇT3 Ekspres'];
+    assert.equal(e.timetableOnly, true);
+    assert.equal(e.slug, 'ct3-ekspres');
+    assert.equal(e.color, '#acaaaa');
+    assert.equal(e.url, printUrl('ct3-ekspres', 'hafta_ici'));
+    assert.deepEqual([e.dir0.label, e.dir1.label], ['Eski Hastane', 'M.A.E. Devlet Hastanesi']);
+    assert.deepEqual([departures(e.dir0).length, departures(e.dir1).length], [29, 29]);
+    assert.equal(departures(e.dir0)[0], '07:20');
+    // Weekdays only; no OGR timetable; network lines are not marked.
+    assert.ok(published.filter(s => s.id !== 'weekday').every(s => !s.routes['ÇT3 Ekspres']));
+    assert.ok(published.every(s => Object.values(s.routes).every(x => !/^OGR/i.test(x.code))));
+    assert.ok(Object.values(day.routes).filter(x => x !== e).every(x => !x.timetableOnly && !x.color));
+    // It is no network route: the regular ÇT3 still finds its own timetable.
+    assert.equal(h.read('stops.json').routes.length, 17);
+    assert.equal(findSchedEntry(day.routes, 'ÇT3').slug, 'ct3');
+    assert.ok(r.report.upcoming.some(u => u.line === 'ÇT3 Ekspres' && u.from === '2026-12-14'));
+  });
+
+  await test('an unreadable line index keeps the timetable-only lines last published', async () => {
+    const h = harness();
+    await h.run();
+    const kept = h.read('schedule.json').schedules.find(s => s.id === 'weekday').routes['ÇT3 Ekspres'];
+    h.state.fail.add(LINES_PAGE);
+    const r = await h.run({ now: now + 3600000 });
+    assert.equal(r.ok, false);
+    assert.ok(r.report.errors.some(e => /^line index:/.test(e)));
+    assert.equal(r.report.sources.find(s => s.id === 'lines-index').state, 'error');
+    assert.equal(r.report.sources.find(s => s.id === 'ct3-ekspres').state, 'ok', 'its page is still checked');
+    assert.deepEqual(h.read('schedule.json').schedules.find(s => s.id === 'weekday').routes['ÇT3 Ekspres'], kept);
+    // …and so does an unreadable page of its own.
+    h.state.fail.clear();
+    h.state.fail.add(lineUrl('ct3-ekspres'));
+    const r2 = await h.run({ now: now + 7200000 });
+    assert.equal(r2.ok, false);
+    assert.deepEqual(h.read('schedule.json').schedules.find(s => s.id === 'weekday').routes['ÇT3 Ekspres'], kept);
   });
 
   await test('an unchanged site rewrites nothing until the 12-hour heartbeat', async () => {
@@ -199,7 +263,7 @@ try {
     const status = h.read('schedule-status.json');
     assert.equal(status.state, 'error');
     assert.equal(status.sources.find(s => s.id === 'c960').state, 'error');
-    assert.equal(status.sources.filter(s => s.state === 'ok').length, 17);
+    assert.equal(status.sources.filter(s => s.state === 'ok').length, 21);
     assert.deepEqual(h.read('schedule.json').schedules.find(s => s.id === 'weekday').routes['Ç960'], kept);
     // Recovery clears the error even though the timetable did not change.
     h.state.fail.clear();
@@ -231,7 +295,7 @@ try {
     const r = await h.run({ now: now + 3600000 });
     assert.equal(r.ok, false);
     assert.equal(h.raw('stops.json'), stops);
-    assert.equal(r.report.sources.filter(s => s.state === 'ok').length, 17, 'every line still checked');
+    assert.equal(r.report.sources.filter(s => s.state === 'ok').length, 21, 'every line still checked');
     assert.equal(h.read('schedule-status.json').sources.find(s => s.id === 'network').state, 'error');
   });
 

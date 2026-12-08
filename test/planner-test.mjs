@@ -233,7 +233,7 @@ function testScheduleHelpers() {
   let covered = 0, resolved = 0, total = 0;
   for (const pe of pathCache) {
     const code = pe.path.displayRouteCode;
-    if (!code || /^OGR|^ÖĞ/i.test(code)) continue;
+    if (!code) continue;
     total++;
     const e = findSchedEntry(dayData, code);
     if (e) { resolved++; const times = schedTimesForPath(e, pe.path); check('schedTimesForPath returns array for ' + code, Array.isArray(times)); }

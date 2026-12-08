@@ -1380,12 +1380,12 @@ export async function planTrips(origin, dest, {
   // 04:00 service-day rollover.
   if (arriveByMins != null) live = false;
 
-  // Usable paths with pre-sorted schedule times (skip student routes and paths
-  // with no timetable today).
+  // Usable paths with pre-sorted schedule times (skip paths with no timetable
+  // today). Student lines (OGR…) count like any other once they have one.
   const usable = [];
   for (const pe of pathCache) {
     const p = pe.path, st = p.busStopList || [];
-    if (!st.length || /^OGR|^ÖĞ/i.test(p.displayRouteCode)) continue;
+    if (!st.length) continue;
     const entry = findSchedEntry(dayData, p.displayRouteCode);
     if (!entry) continue;
     usable.push({

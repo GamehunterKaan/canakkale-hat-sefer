@@ -201,7 +201,7 @@ export const STR = {
     activeOnRoute: 'Güzergahta Aktif Otobüsler', stopsLeft: '{n} durak kaldı', busAwayDetail: '{plate} · {n} durak uzakta',
     popupNow: 'Son durak:', popupNext: 'Sıradaki:', popupAccessible: 'Engelli erişimli',
     routeNotFound: '{code} hattı bulunamadı.', dirN: 'Yön {n}', busesLoading: 'Otobüsler yükleniyor…',
-    updatedJustNow: 'Güncellendi: {time} · 15 sn’de bir yenilenir', liveAgeNote: 'Konumlar {n} sn önce alındı · 15 sn’de bir yenilenir', popupAge: '{n} sn önceki konum', noActiveBuses: 'Şu an bu yönde aktif otobüs yok.',
+    updatedJustNow: 'Güncellendi: {time} · 15 sn’de bir yenilenir', liveAgeNote: 'Konumlar {n} sn önce alındı · 15 sn’de bir yenilenir', popupAge: '{n} sn önceki konum', noActiveBuses: 'Şu an bu yönde aktif otobüs yok.', otherDirBuses: 'Diğer yönde {n} otobüs var.',
     liveFailed: 'Canlı konumlar alınamadı. Tekrar denenecek.', locUnknown: 'Güzergah dışında', busWord: 'Otobüs',
     routeDataLoading: 'Hat verileri yükleniyor…', routeDataFailed: 'Hat verileri yüklenemedi.',
     atStopShort: 'Durakta', liveBtn: 'Canlı', canli: 'Canlı', trackBack: 'Geri',
@@ -373,7 +373,7 @@ export const STR = {
     activeOnRoute: 'Active Buses on the Route', stopsLeft: '{n} stops left', busAwayDetail: '{plate} · {n} stops away',
     popupNow: 'Last stop:', popupNext: 'Next:', popupAccessible: 'Wheelchair accessible',
     routeNotFound: 'Line {code} not found.', dirN: 'Dir {n}', busesLoading: 'Loading buses…',
-    updatedJustNow: 'Updated: {time} · refreshes every 15 s', liveAgeNote: 'Positions from {n} s ago · refreshes every 15 s', popupAge: 'Position from {n} s ago', noActiveBuses: 'No active buses in this direction right now.',
+    updatedJustNow: 'Updated: {time} · refreshes every 15 s', liveAgeNote: 'Positions from {n} s ago · refreshes every 15 s', popupAge: 'Position from {n} s ago', noActiveBuses: 'No active buses in this direction right now.', otherDirBuses: '{n} in the other direction.',
     liveFailed: 'Could not load live positions. Will retry.', locUnknown: 'Off the route', busWord: 'Bus',
     routeDataLoading: 'Loading line data…', routeDataFailed: 'Could not load line data.',
     atStopShort: 'At the stop', liveBtn: 'Live', canli: 'Live', trackBack: 'Back',
@@ -969,9 +969,13 @@ export const LIVE_REFRESH_MS = 15000;
 // Positions older than this are shown as such (faded, with their age): a
 // line's last answer is kept through upstream hiccups, by the worker and here.
 export const LIVE_STALE_MS = 40000;
+// An answer older than this was the worker's last one, served at once while it
+// fetches a fresh one (stale-while-revalidate): worth asking again shortly.
+export const LIVE_FRESH_MS = 12000;
 // Seconds since the oldest of these buses' positions was read; null = unknown.
+// A line's list carries its own `seenAt` too, so an empty one has an age.
 export function liveAgeSec(buses, now = Date.now()) {
-  const seen = (buses || []).map(b => b.seenAt).filter(Number.isFinite);
+  const seen = [buses?.seenAt, ...(buses || []).map(b => b.seenAt)].filter(Number.isFinite);
   return seen.length ? Math.max(0, Math.round((now - Math.min(...seen)) / 1000)) : null;
 }
 const LIVE_TIMEOUT_MS = 8000;     // the worker gives up on the municipality after 6 s
@@ -1020,7 +1024,7 @@ export async function fetchLiveLines(slugs, { fetchImpl = globalThis.fetch, maxA
       _liveCache.set(s, entry);
       entry.promise = batch.then(h => {
         if (Array.isArray(h?.[s]?.araclar)) {
-          const seenAt = h[s].seenAt ?? now, list = h[s].araclar.map(v => ({ ...v, seenAt }));
+          const seenAt = h[s].seenAt ?? now, list = Object.assign(h[s].araclar.map(v => ({ ...v, seenAt })), { seenAt });
           _liveLastGood.set(s, { at: now, list });
           return list;
         }
@@ -1087,10 +1091,11 @@ function _project(sh, q, { minAlong = -Infinity, heading = null } = {}) {
 export function liveBusesOnPath(path, vehicles) {
   if (!vehicles) return null;
   const stops = path?.busStopList || [];
-  if (!stops.length) return [];
+  const withAge = list => (Number.isFinite(vehicles.seenAt) && (list.seenAt = vehicles.seenAt), list);
+  if (!stops.length) return withAge([]);
   const sh = _shape(path), A = sh.stopAlong;
   const num = x => typeof x === 'number' ? x : typeof x === 'string' && x.trim() ? Number(x) : NaN;
-  return vehicles.filter(v => String(v.yon) === String(path.direction) && Number.isFinite(num(v.lat)) && Number.isFinite(num(v.lng))).map(v => {
+  return withAge(vehicles.filter(v => String(v.yon) === String(path.direction) && Number.isFinite(num(v.lat)) && Number.isFinite(num(v.lng))).map(v => {
     const heading = +v.aci ? +v.aci : null;
     const hit = _project(sh, sh.xy([+v.lat, +v.lng]), { heading });
     const along = hit ? hit.along : 0, onRoute = !!hit && hit.off <= LIVE_OFF_ROUTE_M;
@@ -1104,7 +1109,7 @@ export function liveBusesOnPath(path, vehicles) {
       frac, atStop: onRoute && atStop, atTerminal: onRoute && idx === 0 && along <= A[0] + LIVE_TERMINAL_M, onRoute,
       seenAt: Number.isFinite(v.seenAt) ? v.seenAt : null,
     };
-  });
+  }));
 }
 
 // Live buses of several paths, aligned with them: [buses[] | null].

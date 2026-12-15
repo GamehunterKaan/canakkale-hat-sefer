@@ -15,7 +15,7 @@ import {
   GUIDED_ARRIVE_M, GUIDED_BOARDED_M, MAP_BOUNDS, MAX_NEAR_STOPS, MAX_WAIT_MIN, MINS_PER_STOP,
   SETTINGS_DEFAULTS, STR, TAXI_TARIFF, TRANSFER_CROSS_ROAD_M,
   TRANSFER_ETA_TOLERANCE_MIN, TRANSFER_PENALTY_MIN, TRANSFER_WALK_MAX_M, VALHALLA_HOST,
-  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, liveAgeSec,
+  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, LIVE_FRESH_MS, liveAgeSec,
   liveEnabled, fetchLiveLines, liveBusesOnPath, liveApproaching, _liveMinsTo, lastBusRunning,
   _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
   _untilClock, _waitFromTimes, findSchedEntry, guidedStepMet, haversine, movedPast,
@@ -1462,9 +1462,9 @@ const nextBusText = nx => nx === undefined ? t('noActiveBus') : nx === null ? t(
 const pathOf = (code, dir) => getPathCache().find(pe => pe.path.displayRouteCode === code && String(pe.path.direction) === String(dir))?.path || null;
 // Live buses of these paths, aligned with them: [buses[] | null]. null = live
 // unknown (off, offline, failed): callers show the timetable.
-async function liveFor(paths) {
+async function liveFor(paths, opts) {
   if (!liveEnabled() || !paths.length) return paths.map(() => null);
-  const lines = await fetchLiveLines(paths.map(p => p?.slug));
+  const lines = await fetchLiveLines(paths.map(p => p?.slug), opts);
   return paths.map(p => p ? liveBusesOnPath(p, lines.get(p.slug) ?? null) : null);
 }
 // One route direction at a stop: a live bus there or on its way, else the
@@ -1487,6 +1487,7 @@ function stopRowStatus(code, dir, stopId, buses) {
 // Stop detail: each route direction's next bus here, soonest first — live
 // where a bus is on its way, else the timetable. Refreshes while open.
 let _stopDetailTimer = null, _stopDetailGen = 0;
+let _stopDetailRefresh = null;
 function loadStopDetailBuses(stopId, uniqRoutes) {
   clearTimeout(_stopDetailTimer);
   const gen = ++_stopDetailGen;
@@ -1510,10 +1511,15 @@ function loadStopDetailBuses(stopId, uniqRoutes) {
   liveFor(uniqRoutes.map(r => pathOf(r.routeCode, r.direction))).then(lists => {
     if (gen !== _stopDetailGen || stopDetailId !== stopId) return;
     paint(lists);
-    _stopDetailTimer = setTimeout(() => {
-      if (gen === _stopDetailGen && stopDetailId === stopId && !document.hidden
-          && document.getElementById('scr-stops')?.classList.contains('active')) loadStopDetailBuses(stopId, uniqRoutes);
-    }, LIVE_REFRESH_MS);
+    // While the app is in the background the refresh waits (and runs as soon
+    // as it is back: see the visibilitychange handler) rather than stopping.
+    const tick = () => {
+      if (gen !== _stopDetailGen || stopDetailId !== stopId) return;
+      if (document.hidden || !document.getElementById('scr-stops')?.classList.contains('active')) _stopDetailTimer = setTimeout(tick, LIVE_REFRESH_MS);
+      else loadStopDetailBuses(stopId, uniqRoutes);
+    };
+    _stopDetailTimer = setTimeout(tick, LIVE_REFRESH_MS);
+    _stopDetailRefresh = () => { if (gen === _stopDetailGen) { clearTimeout(_stopDetailTimer); tick(); } };
   });
 }
 
@@ -2810,15 +2816,23 @@ function showTrackPanel() {
 // request after a quiet spell can be slow at the proxy, the next is not.
 let _trackQuickRetries = 0;
 const TRACK_QUICK_RETRY_MS = 3000;
-async function selectTrackPath(idx, refreshOnly = false) {
+// An old answer (the worker's last, served while it fetches a fresh one) is
+// followed up this soon, bypassing this page's own short cache, this many
+// times in a row. Opening a line on such an answer with no bus on it shows
+// "loading" until the follow-up rather than "no active buses".
+let _trackFollowUps = 0;
+const TRACK_FOLLOW_UP_MS = 2500;
+async function selectTrackPath(idx, refreshOnly = false, fresh = false) {
   if (!trackedPaths[idx]) return;
-  if (!refreshOnly) _trackQuickRetries = 2;
+  if (!refreshOnly) { _trackQuickRetries = 2; _trackFollowUps = 2; }
   trackedPathIdx = idx;
   const gen = ++_trackGen;
   trackedPaths.forEach((_, i) => document.getElementById('tdb-'+i)?.classList.toggle('active', i === idx));
   const pe  = trackedPaths[idx];
   const hex = (pe.route.routeColor || '4a7dc0').replace('#', '').padStart(6, '0');
   if (!refreshOnly) {
+    const list = document.getElementById('track-bus-list');
+    if (list) list.innerHTML = '<div class="muted-note">' + t('busesLoading') + '</div>';
     clearDrawn(); clearBuses(); hideNetworkStops();
     const pts = (pe.path.pointList || []).map(p => [parseFloat(p.lat), parseFloat(p.lng)]);
     if (pts.length) {
@@ -2834,8 +2848,14 @@ async function selectTrackPath(idx, refreshOnly = false) {
           .addTo(window._map));
     }
   }
-  const [buses] = await liveFor([pe.path]);
+  const [buses] = await liveFor([pe.path], fresh ? { maxAgeMs: 0 } : undefined);
   if (gen !== _trackGen || !trackedPaths.length) return;
+  const answerAge = liveAgeSec(buses);
+  if (buses && answerAge != null && answerAge * 1000 > LIVE_FRESH_MS && _trackFollowUps > 0) {
+    _trackFollowUps--;
+    setTimeout(() => { if (gen === _trackGen && trackedPaths.length) selectTrackPath(idx, true, true); }, TRACK_FOLLOW_UP_MS);
+    if (!buses.some(b => b.onRoute) && document.querySelector('#track-bus-list .muted-note')?.textContent === t('busesLoading')) return;
+  } else if (buses && answerAge != null && answerAge * 1000 <= LIVE_FRESH_MS) _trackFollowUps = 2;
   if (!buses && _trackQuickRetries > 0) {
     // Keep what is on screen ("loading…" or the last buses) and ask again soon.
     _trackQuickRetries--;
@@ -2844,7 +2864,17 @@ async function selectTrackPath(idx, refreshOnly = false) {
   }
   if (buses) _trackQuickRetries = 2;
   drawBuses(buses || [], hex, pe.path.displayRouteCode, pe.path.busStopList);
-  renderTrackBuses(buses, pe, hex);
+  // The line's answer covers both directions: when this one has no bus, say
+  // so if the other does (no request: it is the same, cached answer).
+  let other = null;
+  if (buses && !buses.some(b => b.onRoute) && trackedPaths.length > 1) {
+    const oi = trackedPaths.findIndex((_, i) => i !== idx);
+    const [ob] = await liveFor([trackedPaths[oi].path]);
+    if (gen !== _trackGen || !trackedPaths.length) return;
+    const n = (ob || []).filter(b => b.onRoute).length;
+    if (n) other = { idx: oi, n };
+  }
+  renderTrackBuses(buses, pe, hex, other);
   const el = document.getElementById('track-refresh');
   const age = liveAgeSec(buses);
   if (el) el.textContent = !buses ? ''
@@ -2852,14 +2882,18 @@ async function selectTrackPath(idx, refreshOnly = false) {
     : t('updatedJustNow', { time: new Date().toLocaleTimeString(lang() === 'en' ? 'en-GB' : 'tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) });
 }
 
-function renderTrackBuses(buses, pe, hex) {
+function renderTrackBuses(buses, pe, hex, other = null) {
   const list = document.getElementById('track-bus-list');
   if (!list) return;
   const msg = txt => '<div class="muted-note">'+txt+'</div>';
   if (!buses) { list.innerHTML = msg(t('liveFailed')); return; }
   const stops = pe.path.busStopList || [];
   const on = buses.filter(b => b.onRoute).sort((a, b) => (b.stopIdx + b.frac) - (a.stopIdx + a.frac));
-  if (!on.length) { list.innerHTML = msg(t('noActiveBuses')); return; }
+  if (!on.length) {
+    list.innerHTML = msg(t('noActiveBuses') + (other
+      ? ' <a href="#" class="track-other-dir" onclick="event.preventDefault();selectTrackPath(' + other.idx + ')">' + esc(t('otherDirBuses', { n: other.n })) + '</a>' : ''));
+    return;
+  }
   const last = stops.length - 1;
   list.innerHTML = on.map(b => {
     const rem = Math.max(0, last - b.stopIdx);
@@ -3778,6 +3812,13 @@ async function guidedWakeLock() {
 }
 document.addEventListener('visibilitychange', () => {
   if (guided.active && document.visibilityState === 'visible' && !guided.wakeLock) guidedWakeLock();
+});
+// Back in the app: live positions refresh now, not at the next 15 s tick.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !liveEnabled()) return;
+  if (trackedPaths.length && document.getElementById('scr-planner')?.classList.contains('active')) selectTrackPath(trackedPathIdx, true);
+  else if (selectedMatch && !planningAhead()) refreshBuses();
+  if (stopDetailId && document.getElementById('scr-stops')?.classList.contains('active')) _stopDetailRefresh?.();
 });
 function guidedRecenter() {
   guided.userPanned = false;

@@ -462,6 +462,17 @@ await test('each position knows how old it is, by the worker\'s clock', async ()
   assert.equal(core.liveAgeSec([], device), null, 'no buses: no age');
   const path = { slug: 'c9', direction: '0', busStopList: [{ stopId: 1, lat: 40, lng: 26 }, { stopId: 2, lat: 40.01, lng: 26 }], pointList: [{ lat: 40, lng: 26 }, { lat: 40.01, lng: 26 }] };
   assert.equal(core.liveBusesOnPath(path, list)[0].seenAt, device - 30000, 'carried onto the bus');
+  // An empty answer has an age too: an old one ("no buses" a minute ago) is
+  // worth asking again, and the tracker does (LIVE_FRESH_MS).
+  const empty = async () => ({ ok: true, json: async () => ({ now: 5_000_000, hatlar: { c3: { at: 4_950_000, araclar: [] } } }) });
+  const none = (await core.fetchLiveLines(['c3'], { fetchImpl: empty, now: device })).get('c3');
+  assert.equal(core.liveAgeSec(none, device), 50);
+  assert.equal(core.liveAgeSec(core.liveBusesOnPath({ ...path, slug: 'c3' }, none), device), 50, 'kept on the direction\'s list');
+  assert.ok(50000 > core.LIVE_FRESH_MS);
+  // Asking with maxAgeMs 0 skips this page's own cache.
+  const fresh = async () => ({ ok: true, json: async () => ({ now: 5_000_000, hatlar: { c3: { at: 5_000_000, araclar: [{ id: 'c', yon: '0', lat: 40, lng: 26 }] } } }) });
+  assert.equal((await core.fetchLiveLines(['c3'], { fetchImpl: fresh, now: device + 2500 })).get('c3').length, 0, 'cached');
+  assert.equal((await core.fetchLiveLines(['c3'], { fetchImpl: fresh, now: device + 2500, maxAgeMs: 0 })).get('c3').length, 1);
   // An older worker without `now`: taken as just read.
   const old = async () => ({ ok: true, json: async () => ({ hatlar: { c1: { at: 1, araclar: [{ id: 'b', yon: '0', lat: 40, lng: 26 }] } } }) });
   assert.equal((await core.fetchLiveLines(['c1'], { fetchImpl: old, now: device })).get('c1')[0].seenAt, device);

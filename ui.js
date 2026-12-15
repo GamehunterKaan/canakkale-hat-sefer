@@ -16,7 +16,7 @@ import {
   SETTINGS_DEFAULTS, STR, TAXI_TARIFF, TRANSFER_CROSS_ROAD_M,
   TRANSFER_ETA_TOLERANCE_MIN, TRANSFER_PENALTY_MIN, TRANSFER_WALK_MAX_M, VALHALLA_HOST,
   WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, LIVE_FRESH_MS, liveAgeSec,
-  liveEnabled, fetchLiveLines, liveBusesOnPath, liveApproaching, _liveMinsTo, lastBusRunning,
+  liveEnabled, fetchLiveLines, liveBusesOnPath, ridePosition, rideBus, liveApproaching, _liveMinsTo, lastBusRunning,
   _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
   _untilClock, _waitFromTimes, findSchedEntry, guidedStepMet, haversine, movedPast,
   pickSchedDir, routeSliceCoords, schedCodeNorm, schedTripsForPath, schedDepartures, scheduleForDay,
@@ -3500,8 +3500,11 @@ function guidedDrawBuses(step) {
   guided.group.eachLayer(l => { if (l.options && l.options._gbus) old.push(l); });
   old.forEach(l => guided.group.removeLayer(l));
   const hex = (step.route && step.route.routeColor || 'f59e0b').replace('#', '').padStart(6, '0');
+  // Riding: the bus you are on is where your GPS dot is; its live position
+  // lags behind (it is seconds old), so it is not drawn.
+  const mine = step.type === 'RIDE' ? _gRideIdx(step).mine : null;
   for (const b of (step.buses || [])) {
-    if (!b.onRoute || !isFinite(b.lat) || !isFinite(b.lng)) continue;
+    if (!b.onRoute || !isFinite(b.lat) || !isFinite(b.lng) || b === mine) continue;
     guided.group.addLayer(L.marker([b.lat, b.lng], { icon: mkBusIcon(hex, busHeading(b, step.stops), b.busLabel || ''), zIndexOffset: 2000, _gbus: true })
       .bindPopup(busPopup(b, step.path.displayRouteCode, step.stops)));
   }
@@ -3640,16 +3643,16 @@ function _gPace(curIdx, base = MINS_PER_STOP) {
   const overage = Math.max(0, (now - tr.t) / 60000 - tr.perStop);
   return { perStop: tr.perStop, overage };
 }
-// Which board→alight stop index the rider is nearest to right now.
+// Where the rider is on the ride, measured like a live bus: the stop they
+// are at or last passed (`cur`), how far on to the next (`frac`), and the
+// live bus they are on (`mine`, null = not known).
 function _gRideIdx(step) {
   const bi = step.stops.findIndex(s => s.stopId === step.boardId);
   const ai = step.stops.findIndex(s => s.stopId === step.alightId);
-  let cur = bi;
-  if (lastUserPos && bi >= 0 && ai >= bi) {
-    let best = Infinity;
-    for (let i = bi; i <= ai; i++) { const d = haversine(lastUserPos.lat, lastUserPos.lng, parseFloat(step.stops[i].lat), parseFloat(step.stops[i].lng)); if (d < best) { best = d; cur = i; } }
-  }
-  return { bi, ai, cur };
+  const pos = lastUserPos && bi >= 0 && ai >= bi ? ridePosition(step.path, lastUserPos, bi, ai) : null;
+  const mine = pos?.onRoute ? rideBus(step.buses, pos.along, step._myBusId) : null;
+  if (mine) step._myBusId = mine.id;
+  return { bi, ai, cur: pos ? pos.idx : bi, frac: pos ? pos.frac : 0, atStop: !!pos?.atStop, mine };
 }
 // Total remaining minutes to the destination from the CURRENT step onward.
 // The current ride uses GPS pace (grows when a leg drags); waits come from the
@@ -3670,7 +3673,7 @@ function guidedETA() {
     } else if (s.type === 'RIDE') {
       if (cur) {
         const r = _gRideIdx(s), pace = _gPace(r.cur, (s.rideMins || 0) / Math.max(1, r.ai - r.bi) || MINS_PER_STOP);
-        total += Math.max(0, r.ai - r.cur) * pace.perStop + pace.overage;
+        total += Math.max(0, r.ai - r.cur - r.frac) * pace.perStop + pace.overage;
       }
       else total += s.rideMins || 0;
     }
@@ -3718,9 +3721,11 @@ function guidedWaitDetail(step) {
 }
 // RIDE detail: the board→alight stop list, current stop highlighted.
 function guidedRideDetail(step) {
-  const { bi, ai, cur } = _gRideIdx(step);
+  const { bi, ai, cur, mine } = _gRideIdx(step);
   if (bi < 0 || ai <= bi) return '';
-  const busAt = new Set((step.buses || []).filter(b => b.onRoute).map(b => b.stopIdx));
+  // Your own bus is marked where you are; the others where live puts them.
+  const busAt = new Set((step.buses || []).filter(b => b.onRoute && b !== mine).map(b => b.stopIdx));
+  if (mine) busAt.add(cur);
   let html = '<div class="trip-section"><div class="trip-section-title">' + t('routeStops') + '</div><div class="tl"><div class="tl-line"></div>';
   for (let i = bi; i <= ai; i++) {
     const s = step.stops[i];
@@ -3751,11 +3756,8 @@ function guidedWaitText(step) {
 }
 function guidedRideText(step) {
   if (!lastUserPos) return t('navOnBus');
-  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-  const ai = step.stops.findIndex(s => s.stopId === step.alightId);
+  const { bi, ai, cur } = _gRideIdx(step);
   if (bi < 0 || ai < 0 || ai <= bi) return t('navOnBus');
-  let cur = bi, best = Infinity;
-  for (let i = bi; i <= ai; i++) { const d = haversine(lastUserPos.lat, lastUserPos.lng, parseFloat(step.stops[i].lat), parseFloat(step.stops[i].lng)); if (d < best) { best = d; cur = i; } }
   const left = Math.max(0, ai - cur);
   if (left <= 1 && !step._alerted) { step._alerted = true; guidedAlert(); }
   return left <= 1 ? t('navGetOffNow') : t('navStopsLeft', { n: left });

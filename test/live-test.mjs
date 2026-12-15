@@ -368,6 +368,31 @@ await test('a bus is placed at the stop it is at or last passed', () => {
   assert.deepEqual(core.liveBusesOnPath(line, []), []);
 });
 
+await test('a rider is placed like a bus, and the bus they are on is found behind them', () => {
+  // Riding b → e; GPS just short of d (not yet at it): last passed c, like a bus there.
+  const me = core.ridePosition(line, { lat: 40.1 + 2.8 * N, lng: 26.4 }, 1, 4);
+  assert.deepEqual([me.idx, me.atStop, me.onRoute], [2, false, true]);
+  assert.ok(Math.abs(me.frac - 0.8) < 0.05, String(me.frac));
+  const bus = core.liveBusesOnPath(line, [v('x', 40.1 + 2.8 * N)])[0];
+  assert.equal(bus.stopIdx, me.idx, 'same position, same stop');
+  assert.ok(Math.abs(bus.along - me.along) < 1);
+  assert.equal(core.ridePosition(line, { lat: 40.1 + 3 * N, lng: 26.4 }, 1, 4).atStop, true);
+  // Poor GPS, off the road: the nearest stop of the ride.
+  const off = core.ridePosition(line, { lat: 40.1 + 3.1 * N, lng: 26.43 }, 1, 4);
+  assert.deepEqual([off.idx, off.onRoute], [3, false]);
+  // The bus you are on reports from up to a stop or so behind you; one ahead
+  // of you or two stops back is another bus.
+  const buses = core.liveBusesOnPath(line, [v('behind', 40.1 + 1.6 * N), v('ahead', 40.1 + 3.9 * N), v('far', 40.1 + 0.2 * N)]);
+  assert.equal(core.rideBus(buses, me.along)?.id, 'behind');
+  assert.equal(core.rideBus(buses.filter(b => b.id !== 'behind'), me.along), null);
+  // Once picked it is kept, even with another bus closer.
+  const two = core.liveBusesOnPath(line, [v('behind', 40.1 + 1.6 * N), v('close', 40.1 + 2.7 * N)]);
+  assert.equal(core.rideBus(two, me.along)?.id, 'close');
+  assert.equal(core.rideBus(two, me.along, 'behind')?.id, 'behind');
+  assert.equal(core.rideBus(buses, me.along, 'far')?.id, 'far', 'kept further back once it is yours');
+  assert.equal(core.rideBus(null, me.along), null);
+});
+
 await test('on a road driven both ways, the heading tells which pass the bus is on', () => {
   // Out north to the far end and back down the same road.
   const loop = { displayRouteCode: 'L', slug: 'l', direction: '0',

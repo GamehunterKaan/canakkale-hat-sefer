@@ -1106,10 +1106,45 @@ export function liveBusesOnPath(path, vehicles) {
     return {
       id: String(v.id ?? ''), busLabel: String(v.id ?? ''), lat: +v.lat, lng: +v.lng, heading,
       accessible: !!v.engelli, stopId: onRoute ? stops[idx].stopId : null, stopIdx: onRoute ? idx : -1,
-      frac, atStop: onRoute && atStop, atTerminal: onRoute && idx === 0 && along <= A[0] + LIVE_TERMINAL_M, onRoute,
+      frac, atStop: onRoute && atStop, atTerminal: onRoute && idx === 0 && along <= A[0] + LIVE_TERMINAL_M, onRoute, along,
       seenAt: Number.isFinite(v.seenAt) ? v.seenAt : null,
     };
   }));
+}
+
+// Where a rider is along a ride from stop `bi` to `ai`, by the same measure
+// as a live bus (liveBusesOnPath): the stop they are at or last passed
+// (`idx`), how far on to the next (`frac`), `atStop`, `along` (metres along
+// the shape). Off the route (poor GPS) → the nearest stop, `onRoute` false.
+export function ridePosition(path, pos, bi, ai) {
+  const stops = path?.busStopList || [];
+  if (!pos || bi < 0 || ai < bi || !stops[ai]) return null;
+  const sh = _shape(path), A = sh.stopAlong;
+  const hit = _project(sh, sh.xy([pos.lat, pos.lng]), { minAlong: A[bi] - LIVE_AT_STOP_M });
+  if (!hit || hit.off > LIVE_OFF_ROUTE_M || hit.along > A[ai] + LIVE_OFF_ROUTE_M) {
+    let idx = bi, best = Infinity;
+    for (let i = bi; i <= ai; i++) { const d = haversine(pos.lat, pos.lng, +stops[i].lat, +stops[i].lng); if (d < best) { best = d; idx = i; } }
+    return { idx, frac: 0, atStop: best <= LIVE_AT_STOP_M, along: A[idx], onRoute: false };
+  }
+  let idx = bi;
+  for (let i = bi; i <= ai; i++) if (A[i] <= hit.along + LIVE_AT_STOP_M) idx = i;
+  const atStop = Math.abs(hit.along - A[idx]) <= LIVE_AT_STOP_M, next = A[idx + 1];
+  const frac = atStop || idx >= ai || next == null || next <= A[idx] ? 0 : Math.max(0, Math.min(1, (hit.along - A[idx]) / (next - A[idx])));
+  return { idx, frac, atStop, along: hit.along, onRoute: true };
+}
+
+// The live bus a rider is on: the one just behind them along the route (its
+// position is older than their GPS: up to RIDE_BUS_BEHIND_M behind, or
+// RIDE_BUS_AHEAD_M ahead). The one picked before (`prevId`) is kept while it
+// is within twice that (a slow feed lags further). null = none fits.
+export const RIDE_BUS_BEHIND_M = 800, RIDE_BUS_AHEAD_M = 250;
+export function rideBus(buses, along, prevId = null) {
+  if (!Number.isFinite(along)) return null;
+  const within = (b, k) => b.onRoute && Number.isFinite(b.along)
+    && b.along <= along + k * RIDE_BUS_AHEAD_M && b.along >= along - k * RIDE_BUS_BEHIND_M;
+  const kept = prevId != null && (buses || []).find(b => b.id === prevId && within(b, 2));
+  return kept || (buses || []).filter(b => within(b, 1))
+    .sort((a, b) => Math.abs(a.along - along) - Math.abs(b.along - along))[0] || null;
 }
 
 // Live buses of several paths, aligned with them: [buses[] | null].

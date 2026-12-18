@@ -1082,6 +1082,52 @@ function _project(sh, q, { minAlong = -Infinity, heading = null } = {}) {
   return (along.length ? along : near).sort((a, b) => a.along - b.along)[0];
 }
 
+// The direction a vehicle is on. The feed's own (`yon`) lags on lines whose
+// two directions share most of their stops in reverse order: a ÇT1 bus kept
+// the trip it had finished for half an hour, until it reached a stop only one
+// direction calls at. So each bus's moves are followed across answers: one
+// that moves backwards along its own direction and forwards along the other,
+// away from both directions' ends, is on the other until the feed agrees (or
+// it nears an end). Without a move yet, or the other direction, `yon` stands.
+const LIVE_DIR_MOVE_M = 60;   // a move shorter than this says nothing (GPS jitter)
+const LIVE_DIR_END_M = 250;   // this near a direction's ends, the feed's direction stands
+const _liveTracks = new Map();        // "slug|id" → { lat, lng, dir }
+const _liveDirOf = new WeakMap();     // vehicle → its direction, decided once per answer
+export const _resetLiveTracks = () => _liveTracks.clear();
+function _liveDir(v, path) {
+  if (_liveDirOf.has(v)) return _liveDirOf.get(v);
+  const yon = String(v.yon), key = path?.slug + '|' + v.id, lat = +v.lat, lng = +v.lng;
+  const paths = path?.slug ? _pathCache.map(pe => pe.path).filter(p => p?.slug === path.slug) : [];
+  const own = paths.find(p => String(p.direction) === yon), other = paths.find(p => String(p.direction) !== yon);
+  const prev = _liveTracks.get(key);
+  // A correction holds while the feed still says what it said then; once the
+  // feed changes its direction, its new one stands.
+  let dir = prev && prev.dir !== prev.yon && prev.yon === yon ? prev.dir : yon;
+  const nearEnd = (p, g) => { const sh = _shape(p), h = _project(sh, sh.xy([g.lat, g.lng])); return !h || h.off > LIVE_OFF_ROUTE_M || h.along < LIVE_DIR_END_M || h.along > sh.cum[sh.cum.length - 1] - LIVE_DIR_END_M; };
+  if (!own || !other) dir = yon;
+  else if (nearEnd(own, v) && nearEnd(other, v)) dir = yon;   // at an end (or off both routes): the feed's word
+  else if (prev && haversine(prev.lat, prev.lng, lat, lng) >= LIVE_DIR_MOVE_M) {
+    const go = [prev, { lat, lng }];
+    const heading = (Math.atan2((lng - prev.lng) * Math.cos(lat * Math.PI / 180), lat - prev.lat) * 180 / Math.PI + 360) % 360;
+    const along = p => {
+      if (go.some(g => nearEnd(p, g))) return null;
+      const sh = _shape(p), [a, b] = go.map(g => _project(sh, sh.xy([g.lat, g.lng]), { heading }));
+      return b.along - a.along;
+    };
+    const dOwn = along(own), dOther = along(other);
+    if (dOwn != null && dOther != null && dOwn < -LIVE_DIR_MOVE_M / 2 && dOther > LIVE_DIR_MOVE_M / 2) dir = String(other.direction);
+    // Forward along its own and not along the other: the feed is right. (Where
+    // both directions run the same way, as round ÇT1's campus, a move says
+    // nothing and the last decision holds.)
+    else if (dOwn != null && dOwn > LIVE_DIR_MOVE_M / 2 && !(dOther > LIVE_DIR_MOVE_M / 2)) dir = yon;
+  }
+  if (!prev || haversine(prev.lat, prev.lng, lat, lng) >= LIVE_DIR_MOVE_M) _liveTracks.set(key, { lat, lng, dir, yon });
+  else if (prev.dir !== dir || prev.yon !== yon) _liveTracks.set(key, { ...prev, dir, yon });
+  if (_liveTracks.size > 500) _liveTracks.delete(_liveTracks.keys().next().value);
+  _liveDirOf.set(v, dir);
+  return dir;
+}
+
 // A line's vehicles placed on one of its directions: the ones heading that
 // way, each with the stop it is at or last passed (`stopId`, `stopIdx`), how
 // far it is toward the next one (`frac`), `atStop`, `atTerminal` (waiting at
@@ -1095,7 +1141,7 @@ export function liveBusesOnPath(path, vehicles) {
   if (!stops.length) return withAge([]);
   const sh = _shape(path), A = sh.stopAlong;
   const num = x => typeof x === 'number' ? x : typeof x === 'string' && x.trim() ? Number(x) : NaN;
-  return withAge(vehicles.filter(v => String(v.yon) === String(path.direction) && Number.isFinite(num(v.lat)) && Number.isFinite(num(v.lng))).map(v => {
+  return withAge(vehicles.filter(v => Number.isFinite(num(v.lat)) && Number.isFinite(num(v.lng)) && _liveDir(v, path) === String(path.direction)).map(v => {
     const heading = +v.aci ? +v.aci : null;
     const hit = _project(sh, sh.xy([+v.lat, +v.lng]), { heading });
     const along = hit ? hit.along : 0, onRoute = !!hit && hit.off <= LIVE_OFF_ROUTE_M;

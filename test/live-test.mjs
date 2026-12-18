@@ -393,6 +393,33 @@ await test('a rider is placed like a bus, and the bus they are on is found behin
   assert.equal(core.rideBus(null, me.along), null);
 });
 
+await test('a bus the feed still files under its last trip is placed by which way it moves', () => {
+  // Out north along one road (direction 0) and back down it (direction 1).
+  const out = { ...line, slug: 'rv', direction: '0', pointList: line.busStopList.map(s => ({ lat: s.lat, lng: s.lng })) };
+  const back = { ...out, direction: '1', busStopList: [...line.busStopList].reverse(), pointList: [...out.pointList].reverse() };
+  core.setPathCache([{ path: out }, { path: back }]);
+  core._resetLiveTracks();
+  const on = (vs) => ['0', '1'].map(d => core.liveBusesOnPath(d === '0' ? out : back, vs).map(b => b.id).join());
+  // First seen: nothing to go by but the feed.
+  assert.deepEqual(on([v('x', 40.1 + 3 * N)]), ['x', '']);
+  // It moves south (back) while the feed says 0: it is on direction 1, and stays there while still.
+  assert.deepEqual(on([v('x', 40.1 + 2.5 * N)]), ['', 'x']);
+  assert.deepEqual(on([v('x', 40.1 + 2.5 * N + 0.0001)]), ['', 'x']);
+  assert.deepEqual(on([v('x', 40.1 + 2 * N)]), ['', 'x']);
+  // The feed catches up, then the bus turns at the end: the feed's word stands again.
+  assert.deepEqual(on([v('x', 40.1 + 1.5 * N, { yon: '1' })]), ['', 'x']);
+  assert.deepEqual(on([v('x', 40.1 + 0.1 * N, { yon: '0' })]), ['x', '']);
+  // A bus moving the way its own direction runs keeps it; a short jitter says nothing.
+  assert.deepEqual(on([v('y', 40.1 + 1 * N)]), ['y', '']);
+  assert.deepEqual(on([v('y', 40.1 + 1 * N - 0.0003)]), ['y', '']);
+  assert.deepEqual(on([v('y', 40.1 + 1.6 * N)]), ['y', '']);
+  // Without the other direction (unknown line) the feed decides.
+  core.setPathCache([]);
+  assert.deepEqual(on([v('z', 40.1 + 3 * N)]), ['z', '']);
+  assert.deepEqual(on([v('z', 40.1 + 2 * N)]), ['z', '']);
+  core._resetLiveTracks();
+});
+
 await test('on a road driven both ways, the heading tells which pass the bus is on', () => {
   // Out north to the far end and back down the same road.
   const loop = { displayRouteCode: 'L', slug: 'l', direction: '0',

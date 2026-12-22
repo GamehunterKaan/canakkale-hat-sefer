@@ -1,11 +1,15 @@
 // Service worker — offline caching for app shell, JSON data, tiles.
-// Bump VERSION to invalidate every cache on the next activate.
+// Bump VERSION to invalidate the shell and data caches on the next activate.
+// The tile cache is deliberately NOT tied to VERSION (see TILE_CACHE).
 
-const VERSION     = 'v8';
+const VERSION     = 'v9';
 const SHELL_CACHE = `bm-shell-${VERSION}`;
 const DATA_CACHE  = `bm-data-${VERSION}`;
-const TILE_CACHE  = `bm-tiles-${VERSION}`;
-const TILE_MAX    = 7000;  // covers all of MAP_BOUNDS at z13-16 (~5500 tiles) plus headroom
+const TILE_CACHE  = 'bm-tiles-v8';  // fixed name: a VERSION bump must not delete the user's saved tiles
+const TILE_MAX    = 3000;  // browsing cache; an older, larger saved map shrinks to this gradually
+const TILE_TRIM_EVERY = 50;   // check the cache size once per this many stored tiles
+const TILE_TRIM_BATCH = 200;  // …and delete at most this many per check
+const SHELL_KEY   = './index.html';  // every navigation (?stop=…, ?trip=…) shares this entry
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -19,8 +23,13 @@ const SHELL_ASSETS = [
   './icons/apple-touch-icon.png',
   './fonts/archivo-latin.woff2',      // self-hosted UI font (no third-party request)
   './fonts/archivo-latin-ext.woff2',  // Turkish letters (ş ğ İ) live in this subset
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+  './vendor/leaflet/leaflet.css',      // Leaflet 1.9.4, self-hosted
+  './vendor/leaflet/leaflet.js',
+  './vendor/leaflet/images/layers.png',
+  './vendor/leaflet/images/layers-2x.png',
+  './vendor/leaflet/images/marker-icon.png',
+  './vendor/leaflet/images/marker-icon-2x.png',
+  './vendor/leaflet/images/marker-shadow.png',
 ];
 
 self.addEventListener('install', e => {
@@ -55,8 +64,10 @@ async function staleWhileRevalidate(req, cacheName) {
   const networkPromise = fetch(req).then(resp => {
     if (resp.ok) cache.put(req, resp.clone());
     return resp;
-  }).catch(() => null);
-  return cached || networkPromise || fetch(req);
+  });
+  if (!cached) return networkPromise;   // offline with nothing cached → rejects like any failed fetch
+  networkPromise.catch(() => {});       // background refresh; its failure is irrelevant here
+  return cached;
 }
 
 async function cacheFirst(req, cacheName) {
@@ -68,25 +79,43 @@ async function cacheFirst(req, cacheName) {
   return resp;
 }
 
+// Tiles are stored under the plain host whatever host the page asked for. Tiles
+// saved earlier under a./b./c. are still found (and age out first, being oldest).
 async function cacheFirstTile(req) {
   const cache = await caches.open(TILE_CACHE);
-  const cached = await cache.match(req);
+  const { pathname } = new URL(req.url);
+  const key = 'https://tile.openstreetmap.org' + pathname;
+  const opts = { ignoreVary: true };
+  let cached = await cache.match(key, opts);
+  for (const s of ['a', 'b', 'c']) {
+    if (cached) break;
+    cached = await cache.match(`https://${s}.tile.openstreetmap.org${pathname}`, opts);
+  }
   if (cached) return cached;
   const resp = await fetch(req);
-  if (resp.ok) {
-    cache.put(req, resp.clone()).then(async () => {
-      // FIFO trim: simple approximation — drop oldest entries when over cap
-      const keys = await cache.keys();
-      if (keys.length > TILE_MAX) {
-        const excess = keys.length - TILE_MAX;
-        for (let i = 0; i < excess; i++) await cache.delete(keys[i]);
-      }
-    });
+  if (resp.ok) {  // CORS tile responses (the tile layer sets crossOrigin) are ok; opaque ones are not stored
+    cache.put(key, resp.clone()).then(() => trimTiles(cache));
   }
   return resp;
 }
 
-async function networkFirstShell(req) {
+// FIFO trim, run only every TILE_TRIM_EVERY stored tiles (cache.keys() is slow
+// with thousands of entries) and in bounded batches, so a lowered TILE_MAX
+// shrinks an existing saved map gradually instead of in one long stall.
+let tilesStored = 0, trimming = false;
+async function trimTiles(cache) {
+  if (tilesStored++ % TILE_TRIM_EVERY || trimming) return;
+  trimming = true;
+  try {
+    const keys = await cache.keys();
+    const excess = Math.min(keys.length - TILE_MAX, TILE_TRIM_BATCH);
+    for (let i = 0; i < excess; i++) await cache.delete(keys[i]);
+  } finally {
+    trimming = false;
+  }
+}
+
+async function networkFirstShell(req, key = req) {
   const cache = await caches.open(SHELL_CACHE);
   try {
     // cache: 'no-cache' revalidates with the server instead of taking the
@@ -94,10 +123,10 @@ async function networkFirstShell(req) {
     // reaches the page on its next load rather than up to ten minutes later.
     // A navigation request can't be cloned with options, hence the plain URL.
     const resp = await fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' });
-    if (resp.ok) cache.put(req, resp.clone());
+    if (resp.ok) cache.put(key, resp.clone());
     return resp;
   } catch {
-    const cached = await cache.match(req) || await cache.match('./index.html') || await cache.match('./');
+    const cached = await cache.match(key) || await cache.match(SHELL_KEY) || await cache.match('./');
     if (cached) return cached;
     throw new Error('offline and no cached shell');
   }
@@ -112,7 +141,10 @@ self.addEventListener('fetch', event => {
 
   // Same-origin HTML / navigation → network-first, fall back to cached shell
   if (sameOrigin && (req.mode === 'navigate' || req.destination === 'document' || url.pathname.endsWith('.html') || url.pathname === '/' )) {
-    event.respondWith(networkFirstShell(req));
+    // Only the app page itself shares the one SHELL_KEY entry; any other
+    // navigation (e.g. opening /core.js or an image in a tab) keeps its own URL.
+    const isApp = url.pathname === '/' || url.pathname === '/index.html';
+    event.respondWith(networkFirstShell(req, isApp ? SHELL_KEY : req));
     return;
   }
 
@@ -149,14 +181,8 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  // Leaflet CDN → cache-first
-  if (url.hostname === 'unpkg.com' && url.pathname.includes('/leaflet@')) {
-    event.respondWith(cacheFirst(req, SHELL_CACHE));
-    return;
-  }
-
   // OSM tiles → cache-first with FIFO cap
-  if (url.hostname.endsWith('.tile.openstreetmap.org')) {
+  if (url.hostname === 'tile.openstreetmap.org' || url.hostname.endsWith('.tile.openstreetmap.org')) {
     event.respondWith(cacheFirstTile(req));
     return;
   }

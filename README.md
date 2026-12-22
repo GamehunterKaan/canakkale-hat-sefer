@@ -1,6 +1,6 @@
 # 17HatSefer
 
-A mobile-first progressive web app for Çanakkale's public bus network — trip planning, schedules, live bus positions and arrival estimates, all in a single HTML file with no app store required.
+A mobile-first progressive web app for Çanakkale's public bus network — trip planning, schedules, live bus positions and arrival estimates, all in a small static web app (`index.html`, `ui.js`, `core.js`, `sw.js`) with no app store required.
 
 ![Default Tab](screenshots/map.png)
 
@@ -129,10 +129,10 @@ A dedicated bottom-tab for finding and managing stops without using the map.
 
 ### 📡 Offline Mode
 
-Once you tap **Settings → "Haritayı offline indir"**, the app works without internet inside the Çanakkale region:
+After one visit the app works without internet:
 
-- App shell (HTML, JS, icons, Leaflet) and `schedule.json` / `stops.json` come from the service worker cache
-- Every OSM tile inside the Çanakkale bounding box at zoom 13–16 (~5500 tiles, ~65 MB one-time download) is precached, so the map renders fully offline
+- App shell (HTML, JS, icons, Leaflet, which is self-hosted in `vendor/leaflet/`) and `schedule.json` / `stops.json` come from the service worker cache
+- Map tiles you have viewed are kept in a capped browsing cache, so places you have already looked at still render offline (tiles you never loaded are not available)
 - Trip planning against the cached schedule, stop browsing, and route exploration all work without network
 
 
@@ -145,7 +145,6 @@ A gear icon in the header opens a settings screen with:
 - **Theme** — dark / light / follow system
 - **Walking radius** — how far you're willing to walk to a stop (300–2000 m)
 - **Walking speed** — used for ETA math (50–100 m/min)
-- **Offline map download** — described above, with live progress
 - **Data management** — clear saved locations, recent destinations, or re-show the onboarding card
 
 ---
@@ -243,7 +242,7 @@ Headlessness isn't a convention here, it's enforced: `test/core-test.mjs` import
 - **Schedule, stop & route data** — GitHub Actions reads the municipality's transit site hourly (its network API and the timetables embedded in each line page) and commits pre-built JSON to the repo. No dependencies: plain Node.js
 - **Live bus positions** — the municipality's vehicle API, through a Cloudflare Worker (`live-proxy/`, free plan) that adds CORS and shares one upstream request per line every 10 s. Each bus is placed on its direction's shape (the stop it last passed, how far to the next, using its heading where a road is driven both ways), and its minutes to your stop come from the same travel-time model as the timetable estimates
 - **Maps** — [Leaflet](https://leafletjs.com/) with OpenStreetMap tiles, all vector layers sharing one explicit `L.canvas` renderer (avoids the multi-canvas event-stacking pitfall that breaks hit-testing)
-- **Offline** — Service worker precaches the app shell + Leaflet CDN, stale-while-revalidates the JSON data, and cache-firsts OSM tiles with a FIFO cap. An on-demand tile downloader fetches every tile in the Çanakkale bbox at the allowed zoom range so the map works fully offline once primed
+- **Offline** — Service worker precaches the app shell + self-hosted Leaflet, stale-while-revalidates the JSON data, and cache-firsts OSM tiles with a FIFO cap (tiles are stored as you browse; OSM's tile policy rules out bulk downloads)
 - **Arrival estimates** — `data/segment-times.json` holds stop-to-stop travel times fitted on buses recorded until November 2026, with hour-of-day and day-type factors, validated per route direction against the timetable offsets. It is a frozen copy; a route direction uses it only while its stops are unchanged
 - **Place search — two sources, on purpose.** `data/places.json` is a static [Overture Maps](https://overturemaps.org/) POI extract for the Çanakkale bbox (~6,400 places, 162 KB gzipped), rebuilt monthly by Actions and searched locally, so it is instant and works with no network at all. It exists because OpenStreetMap alone does not have most Turkish businesses — *Container Hall Çanakkale*, a real venue 129 m from ŞEHİTLER CAMİ, has **zero** matches in raw OSM across the entire bbox, while Overture carries it at 0.99 confidence (Overture merges Meta, Microsoft, Foursquare and AllThePlaces listings over OSM). On top of that, [Photon](https://photon.komoot.io/) geocodes streets and addresses live, bbox-restricted and biased to the map centre — Photon rather than Nominatim because its usage policy explicitly allows the as-you-type querying a search box does; its answers are cached in localStorage. Google Places is deliberately not used: its terms tie results to a Google basemap, and a static site cannot hide an API key
 - **Keeping the POI index honest.** Crowd-sourced business data has two distinct failure modes, and the build handles them separately. *Ghost listings* — shops that closed and were never retired — are dropped by freshness: any row no upstream provider has confirmed in over a year is cut, which is 3% of the extract. The staleness is not evenly spread, which is what makes the rule cheap: Meta and AllThePlaces refresh constantly (median 24-28 days, 0% over a year) while Foursquare (median 484 days, 65% over a year) and Microsoft (926 days, 81%) carry the whole tail. Note that every row also has an *Overture* source stamped with the release date — count that one and everything looks fresh. *Wrong coordinates on current listings* can't be filtered at all: Meta had Container Hall at 0.99 confidence, refreshed three weeks earlier, geocoded onto the wrong street 1.1 km away because "Mehmetçik Blv." fuzzy-matched "Mehmet Kaptan Sokak". Those are corrected by hand in `data/places-overrides.json` (`drop` / `fix` / `add`), which is re-applied on top of every rebuild; a rule that stops matching is reported by the build so it can be retired once upstream catches up. `drop` rules are also shipped to the app as a deny list applied to *live geocoder* results, because deleting a ghost from this index is only half the job — the same closed branch is usually a node in OSM too, where no freshness rule of ours can reach it, and Photon would serve it straight back

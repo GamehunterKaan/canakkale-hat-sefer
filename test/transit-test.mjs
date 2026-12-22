@@ -8,14 +8,15 @@
 // pages of the lines it lists beyond the network (extra-<slug>.html.gz: ÇT3
 // Ekspres, with a weekday timetable; OGR1 and OGR2, with none yet).
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, existsSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import vm from 'node:vm';
 import { NETWORK_URL, LINES_PAGE, lineUrl, printUrl, parseLinePage, parseLinesIndex, buildNetwork, buildSchedules,
   validateSchedules, jsonObjectAt, cleanColumn, tableToBlock } from '../scripts/lib/ulasim.mjs';
-import { refreshTransit, sameData, lostDirections } from '../scripts/lib/transit-refresh.mjs';
+import { refreshTransit, sameData, lostDirections, shrunk } from '../scripts/lib/transit-refresh.mjs';
 import { scheduleHealth, STR, scheduleForDay, createT, schedDepartures, _schedFrame, _tmMin,
   findSchedEntry, pickSchedDir, schedTimesForPath } from '../core.js';
 
@@ -142,6 +143,12 @@ try {
     const after = [{ id: 'weekday', routes: { 'Ç1': { slug: 'c1', dir0: { times: ['08:00'] }, dir1: { times: [] } } } }];
     assert.equal(lostDirections(after, before).length, 1);
     assert.equal(lostDirections(before, before).length, 0);
+    // A whole line gone from the new timetables counts as every direction lost…
+    assert.deepEqual(lostDirections([{ id: 'weekday', routes: {} }], before).map(l => l.message), ['weekday/Ç1: 2 of 2 directions lost their departures']);
+    assert.equal(lostDirections([], before).length, 1, 'even a missing day type');
+    // …unless the line is no longer one the run looks for.
+    assert.equal(lostDirections([{ id: 'weekday', routes: {} }], before, new Set(['c2'])).length, 0);
+    assert.equal(lostDirections([{ id: 'weekday', routes: {} }], before, new Set(['c1'])).length, 1);
     assert.ok(sameData({ fetchedAt: 1, a: { x: 1, y: 2 } }, { a: { y: 2, x: 1 }, fetchedAt: 2 }));
   });
 
@@ -285,6 +292,110 @@ try {
     assert.ok(r.report.errors.some(e => /Ç7: \d of 2 directions lost/.test(e)), r.report.errors.join('\n'));
     assert.deepEqual(h.read('schedule.json').schedules.find(s => s.id === 'weekday').routes['Ç7'],
       before.schedules.find(s => s.id === 'weekday').routes['Ç7']);
+  });
+
+  await test('a line whose page lost every timetable is treated as misread', async () => {
+    const h = harness();
+    await h.run();
+    const before = h.read('schedule.json');
+    // The page still parses, with "tablolar":[] — what a misread page looks like.
+    const page = pages.get('c9'), at = page.indexOf('\\"tablolar\\":[') + '\\"tablolar\\":'.length;
+    let depth = 0, end = at;
+    do { depth += page[end] === '[' ? 1 : page[end] === ']' ? -1 : 0; end++; } while (depth);
+    const empty = page.slice(0, at) + '[]' + page.slice(end);
+    assert.deepEqual(parseLinePage(empty, 'c9').tablolar, [], 'fixture edit applied');
+    h.state.override.set(lineUrl('c9'), empty);
+    const r = await h.run({ now: now + 3600000 });
+    assert.equal(r.ok, false);
+    assert.ok(r.report.errors.some(e => /Ç9: 2 of 2 directions lost/.test(e)), r.report.errors.join('\n'));
+    assert.equal(r.report.sources.find(s => s.id === 'c9').state, 'error');
+    for (const id of ['weekday', 'weekend']) assert.deepEqual(h.read('schedule.json').schedules.find(s => s.id === id).routes['Ç9'],
+      before.schedules.find(s => s.id === id).routes['Ç9'], id);
+  });
+
+  await test('a line removed from the site is removed from the timetables', async () => {
+    const h = harness();
+    await h.run();
+    // ÇT3 Ekspres has no place in the network: dropped from the line index, it is gone.
+    h.state.override.set(LINES_PAGE, indexHtml.replaceAll('href="/hatlar/ct3-ekspres"', 'href="/hatlar-eski"'));
+    const r = await h.run({ now: now + 3600000 });
+    assert.equal(r.ok, true, r.report.errors.join('\n'));
+    assert.ok(h.read('schedule.json').schedules.every(s => !s.routes['ÇT3 Ekspres']));
+    assert.ok(!r.report.sources.some(s => s.id === 'ct3-ekspres'));
+  });
+
+  // The network without some lines, or with each direction's stops cut short.
+  const reducedNetwork = ({ keep = () => true, stops = 1 } = {}) => {
+    const ag = JSON.parse(networkText), kept = ag.hatlar.map(keep), newIndex = ag.hatlar.map((_, i) => kept.slice(0, i).filter(Boolean).length);
+    ag.hatlar = ag.hatlar.filter((_, i) => kept[i]);
+    ag.yonler = ag.yonler.filter(y => kept[y.hat]).map(y => ({ ...y, hat: newIndex[y.hat], duraklar: y.duraklar.slice(0, Math.ceil(y.duraklar.length * stops)) }));
+    return JSON.stringify(ag);
+  };
+
+  await test('a network answer that lost most of its lines or stops is refused', async () => {
+    assert.ok(shrunk(13, 17) && !shrunk(14, 17) && !shrunk(5, 0));
+    for (const [name, text] of [['lines', reducedNetwork({ keep: h => ['c1', 'c3', 'c5'].includes(h.slug) })], ['stops', reducedNetwork({ stops: 0.5 })]]) {
+      const h = harness();
+      await h.run();
+      const stops = h.raw('stops.json');
+      h.state.override.set(NETWORK_URL, text);
+      const r = await h.run({ now: now + 3600000 });
+      assert.equal(r.ok, false, name);
+      assert.ok(r.report.errors.some(e => /^network: network shrank/.test(e)), r.report.errors.join('\n'));
+      assert.equal(r.report.sources.find(s => s.id === 'network').state, 'error');
+      assert.equal(h.raw('stops.json'), stops, name + ': the last stops.json stays');
+      assert.equal(h.read('stops.json').routes.length, 17);
+    }
+  });
+
+  await test('a network that lost a line still publishes', async () => {
+    const h = harness();
+    await h.run();
+    h.state.override.set(NETWORK_URL, reducedNetwork({ keep: x => x.slug !== 'c10' }));
+    const r = await h.run({ now: now + 3600000 });
+    assert.equal(r.ok, true, r.report.errors.join('\n'));
+    assert.ok(r.stopsChanged);
+    assert.equal(h.read('stops.json').routes.length, 16);
+    // …and the first run (no stops.json yet) takes whatever the site says.
+    const fresh = harness();
+    fresh.state.override.set(NETWORK_URL, reducedNetwork({ keep: x => ['c1', 'c3', 'c5', 'c7', 'c8'].includes(x.slug) }));
+    assert.equal((await fresh.run()).ok, true);
+  });
+
+  await test('build-places refuses an extract that lost most of the places', () => {
+    const dir = join(root, 'places');
+    mkdirSync(dir);
+    const feature = i => ({ geometry: { type: 'Point', coordinates: [26.40 + i * 0.001, 40.15] },
+      properties: { names: { primary: 'Place ' + i }, confidence: 0.9, categories: { primary: 'bar' } } });
+    const write = (name, count) => { writeFileSync(join(dir, name), JSON.stringify({ features: Array.from({ length: count }, (_, i) => feature(i)) })); return join(dir, name); };
+    const build = (input, out) => spawnSync(process.execPath, [new URL('../scripts/build-places.mjs', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'), input, out, join(dir, 'none.json')], { encoding: 'utf8' });
+    const out = join(dir, 'places.json');
+    assert.equal(build(write('ten.json', 10), out).status, 0, 'first build, nothing to compare with');
+    const before = readFileSync(out, 'utf8');
+    assert.equal(JSON.parse(before).places.length, 10);
+    const refused = build(write('two.json', 2), out);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /Refusing to overwrite/);
+    assert.equal(readFileSync(out, 'utf8'), before, 'the old index stays');
+    assert.equal(build(write('nine.json', 9), out).status, 0, 'a small change still publishes');
+    assert.equal(JSON.parse(readFileSync(out, 'utf8')).places.length, 9);
+  });
+
+  await test('a source that never loads is reported from the first hour it fails, and the streak survives reruns', async () => {
+    const h = harness();
+    await h.run();
+    h.state.fail.add(lineUrl('c960'));
+    const first = await h.run({ now: now + 3600000 });
+    const src = id => first.report.sources.find(s => s.id === id);
+    // Not fetched at all: the issue workflow only reports these once they have failed for a day.
+    assert.ok(!src('c960').fetched && src('c960').state === 'error' && src('c960').failingSince === now + 3600000);
+    assert.ok(first.report.sources.filter(s => s.id !== 'c960').every(s => !s.failingSince));
+    const later = await h.run({ now: now + 30 * 3600000 });
+    assert.equal(later.report.sources.find(s => s.id === 'c960').failingSince, now + 3600000);
+    assert.equal(h.read('schedule-status.json').sources.find(s => s.id === 'c960').failingSince, now + 3600000);
+    h.state.fail.clear();
+    await h.run({ now: now + 31 * 3600000 });
+    assert.ok(h.read('schedule-status.json').sources.every(s => !s.failingSince), 'recovery clears it');
   });
 
   await test('a network failure keeps stops.json and still verifies the timetables', async () => {

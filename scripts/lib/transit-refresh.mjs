@@ -41,21 +41,30 @@ export function atomicWriteJson(path, data) {
 // A stops.json this refresh wrote (from the site, not the old Kentkart copy).
 const fromSite = network => network?.routes?.length && network.routes.every(r => r.slug) ? network : null;
 
-// A line that keeps its page but loses a whole direction of a day type it
-// had is a misread page, not a timetable change.
+// A line that keeps its page but loses a direction of a day type it had, or
+// all of it, is a misread page, not a timetable change. `expected` limits the
+// check to the lines this run still looks for (the network's, plus the
+// index's extras): one gone from both was removed from the site on purpose.
 const departures = d => (d?.times?.length || 0) + (d?.trips || []).filter(t => t.from).length;
-export function lostDirections(schedules, previous = []) {
+export function lostDirections(schedules, previous = [], expected = null) {
   const out = [];
-  for (const schedule of schedules) {
-    const before = previous.find(p => p.id === schedule.id)?.routes || {};
-    for (const [code, route] of Object.entries(schedule.routes)) {
-      const was = ['dir0', 'dir1'].filter(d => departures(before[code]?.[d])).length;
-      const now = ['dir0', 'dir1'].filter(d => departures(route[d])).length;
-      if (now < was) out.push({ slug: route.slug, message: `${schedule.id}/${code}: ${was - now} of ${was} directions lost their departures` });
+  for (const old of previous) {
+    const now = schedules.find(s => s.id === old.id)?.routes || {};
+    for (const [code, was] of Object.entries(old.routes)) {
+      if (expected && !expected.has(was.slug)) continue;
+      const before = ['dir0', 'dir1'].filter(d => departures(was[d])).length;
+      const after = ['dir0', 'dir1'].filter(d => departures(now[code]?.[d])).length;
+      if (after < before) out.push({ slug: was.slug, message: `${old.id}/${code}: ${before - after} of ${before} directions lost their departures` });
     }
   }
   return out;
 }
+
+// A network answer that keeps under 80% of the lines or of the stops of the
+// stops.json this pipeline last wrote is a broken answer, not a network change
+// (17 lines, ~350 stops: real changes move a few). Also used by build-places.
+export const MIN_KEPT_SHARE = 0.8;
+export const shrunk = (now, was) => was > 0 && now < was * MIN_KEPT_SHARE;
 
 export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp/transit-refresh',
   fetchText = requestText, now = Date.now(), log = console.log } = {}) {
@@ -77,6 +86,9 @@ export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp
     writeFileSync(join(diagnosticsDir, 'network.json'), text);
     netSource.sha256 = sha256(text);
     network = buildNetwork(JSON.parse(text));
+    const last = fromSite(oldStops);
+    if (last && (shrunk(network.routes.length, last.routes.length) || shrunk(network.stops.length, last.stops.length)))
+      throw new Error(`network shrank to ${network.routes.length} lines and ${network.stops.length} stops, from ${last.routes.length} and ${last.stops.length}`);
     netSource.state = 'ok';
   } catch (e) {
     netSource.state = 'error';
@@ -142,8 +154,9 @@ export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp
     try {
       let { schedules, warnings } = buildSchedules(network, lines, extra);
       report.warnings.push(...warnings);
-      // A misread page fails like an unreadable one.
-      for (const { slug, message } of lostDirections(schedules, previous?.schedules)) {
+      // A misread page fails like an unreadable one (which is reported already).
+      const expected = new Set([...network.routes, ...extra].map(r => r.slug).filter(slug => !failed.has(slug)));
+      for (const { slug, message } of lostDirections(schedules, previous?.schedules, expected)) {
         const source = report.sources.find(s => s.id === slug);
         if (source) { source.state = 'error'; source.error = [source.error, message].filter(Boolean).join('\n'); }
         failed.add(slug);
@@ -178,13 +191,18 @@ export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp
     }
   }
 
+  // When each failing source started failing, so a page that never loads
+  // (404) can be told from one that failed once.
+  const wasFailing = new Map((oldStatus?.sources || []).filter(s => s.state === 'error').map(s => [s.id, s.failingSince ?? oldStatus.checkedAt]));
+  for (const s of report.sources) if (s.state === 'error') s.failingSince = wasFailing.get(s.id) ?? now;
+
   const ok = !report.errors.length;
   const dataFetchedAt = changed ? now : previous?.fetchedAt || null;
   const status = {
     version: 1, state: ok ? 'ok' : 'error', checkedAt: now,
     lastSuccessAt: ok ? now : oldStatus?.lastSuccessAt || null,
     dataFetchedAt, sourcePage: LINES_PAGE,
-    sources: report.sources.map(({ id, label, url, sha256, state }) => ({ id, label, url, ...(sha256 && { sha256 }), state: state || 'not-checked' })),
+    sources: report.sources.map(({ id, label, url, sha256, state, failingSince }) => ({ id, label, url, ...(sha256 && { sha256 }), state: state || 'not-checked', ...(failingSince && { failingSince }) })),
     ...(report.upcoming.length && { upcoming: report.upcoming }),
     errors: report.errors,
   };

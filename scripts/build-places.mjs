@@ -26,6 +26,7 @@
 import { readFileSync, writeFileSync } from 'fs';
 import { pathToFileURL } from 'url';
 import { MAP_BOUNDS, foldTr, haversine } from '../core.js';
+import { shrunk } from './lib/transit-refresh.mjs';
 
 // Derived from core.js's MAP_BOUNDS rather than restated: a place outside the
 // box can't be planned to (applyPoint rejects it), so indexing it would be a
@@ -404,6 +405,12 @@ function main() {
   }
   if (!places.length) {
     console.error('Refusing to write an empty index — the extract looks wrong.');
+    process.exit(1);
+  }
+  let had = 0;
+  try { had = JSON.parse(readFileSync(outPath, 'utf8')).places.length; } catch {}
+  if (shrunk(places.length, had)) {
+    console.error(`Refusing to overwrite ${outPath}: ${places.length} places, was ${had} — the extract looks wrong.`);
     process.exit(1);
   }
 

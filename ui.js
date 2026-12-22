@@ -12,16 +12,13 @@
 
 // Headless logic — usable without the page. See ./core.js.
 import {
-  GUIDED_ARRIVE_M, GUIDED_BOARDED_M, MAP_BOUNDS, MAX_NEAR_STOPS, MAX_WAIT_MIN, MINS_PER_STOP,
-  SETTINGS_DEFAULTS, STR, TAXI_TARIFF, TRANSFER_CROSS_ROAD_M,
-  TRANSFER_ETA_TOLERANCE_MIN, TRANSFER_PENALTY_MIN, TRANSFER_WALK_MAX_M, VALHALLA_HOST,
-  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, LIVE_FRESH_MS, liveAgeSec,
+  MAP_BOUNDS, MINS_PER_STOP, SETTINGS_DEFAULTS, STR,
+  WALK_DETOUR_FACTOR, _clockMin, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, LIVE_FRESH_MS, liveAgeSec,
   liveEnabled, fetchLiveLines, liveBusesOnPath, ridePosition, rideBus, liveApproaching, _liveMinsTo, lastBusRunning,
   _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
-  _untilClock, _waitFromTimes, findSchedEntry, guidedStepMet, haversine, movedPast,
-  pickSchedDir, routeSliceCoords, schedCodeNorm, schedTripsForPath, schedDepartures, scheduleForDay,
-  todayParts, withinM, foldTr as _foldTr, scheduleHealth, lastTripsOnRoad, expressBase,
-  VALHALLA_COOLDOWN_MS, VALHALLA_FAIL_THRESHOLD, WALK_ROUTE_TIMEOUT_MS,
+  findSchedEntry, guidedStepMet, haversine,
+  routeSliceCoords, schedCodeNorm, schedTripsForPath, schedDepartures, scheduleForDay,
+  todayParts, foldTr as _foldTr, scheduleHealth, lastTripsOnRoad, expressBase,
   _valhallaPost, _walkDistances, _walkMatrix, buildGuidedSteps, buildTripFromSpec, setSegmentModel,
   getActiveRoutes, getActiveSchedule, planTrips,
   getSchedule, setSchedule, getPathCache, setPathCache,

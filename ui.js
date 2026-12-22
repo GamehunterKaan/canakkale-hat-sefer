@@ -35,13 +35,12 @@ const CACHE_KEY = 'canakkale_bus_v7';
 const STATUS_CACHE_KEY = 'canakkale_schedule_status_v1';
 
 // Zoom range for the map. Its bounds (MAP_BOUNDS) come from core.js, shared with
-// the POI build; the tile pre-cache covers exactly that box at every allowed
-// zoom, so panning/zooming inside it works fully offline.
+// the POI build.
 const MAP_MIN_ZOOM = 13;
 // Interactive zoom goes to 19 so you can separate two stops that sit almost on
 // top of each other. Tiles are only fetched/cached up to MAP_NATIVE_MAX_ZOOM
-// (16) — beyond that Leaflet upscales the z16 tile, so offline stays intact and
-// the tile cache doesn't balloon.
+// (16) — beyond that Leaflet upscales the z16 tile, so the tile cache doesn't
+// balloon.
 const MAP_MAX_ZOOM = 19;
 const MAP_NATIVE_MAX_ZOOM = 16;
 
@@ -1031,14 +1030,6 @@ function initSettingsScreen() {
 
   // Theme active button
   applyTheme(SETTINGS.theme || 'dark');
-
-  // Offline map: show actual tile count and rough size estimate
-  const hint = document.getElementById('mapCacheHint');
-  if (hint) {
-    const count = _tilesForBounds().length;
-    const sizeMB = Math.max(1, Math.round(count * 12 / 1024));  // ~12 KB / tile average
-    hint.textContent = t('offlineHintSize', { count, size: sizeMB });
-  }
 }
 
 function resetWalkRadius() {
@@ -1077,71 +1068,6 @@ function clearRecentsData() {
 function resetOnboarding() {
   localStorage.removeItem('onboarded_v2');
   alert(t('onboardingReset'));
-}
-
-// ── Offline map tile pre-cache ─────────────────────────────────────────────
-// Compute all OSM tiles covering MAP_BOUNDS at every allowed zoom, fetch them
-// (routed through the SW → cached). Cap concurrency so we don't hammer OSM.
-function _lng2tile(lng, z) { return Math.floor((lng + 180) / 360 * Math.pow(2, z)); }
-function _lat2tile(lat, z) {
-  const r = lat * Math.PI / 180;
-  return Math.floor((1 - Math.log(Math.tan(r) + 1/Math.cos(r)) / Math.PI) / 2 * Math.pow(2, z));
-}
-function _tilesForBounds() {
-  // Match Leaflet's _getSubdomain formula: subdomains[abs(x+y) % len]
-  // so every URL we pre-cache here is exactly the one Leaflet will request.
-  const urls = [];
-  const [[sLat, wLng], [nLat, eLng]] = MAP_BOUNDS;
-  const subs = ['a','b','c'];
-  for (let z = MAP_MIN_ZOOM; z <= MAP_NATIVE_MAX_ZOOM; z++) {
-    const x0 = _lng2tile(wLng, z), x1 = _lng2tile(eLng, z);
-    const y0 = _lat2tile(nLat, z), y1 = _lat2tile(sLat, z);
-    for (let x = Math.min(x0,x1); x <= Math.max(x0,x1); x++) {
-      for (let y = Math.min(y0,y1); y <= Math.max(y0,y1); y++) {
-        const sub = subs[Math.abs(x + y) % subs.length];
-        urls.push(`https://${sub}.tile.openstreetmap.org/${z}/${x}/${y}.png`);
-      }
-    }
-  }
-  return urls;
-}
-let _tileDownloadAbort = null;
-async function downloadOfflineMap() {
-  const urls = _tilesForBounds();
-  const total = urls.length;
-  const btn = document.getElementById('mapCacheBtn');
-  const status = document.getElementById('mapCacheStatus');
-  if (!btn || !status) return;
-  if (_tileDownloadAbort) { _tileDownloadAbort.abort(); _tileDownloadAbort = null; btn.textContent = t('setOfflineBtn'); status.textContent = t('cancelled'); return; }
-  _tileDownloadAbort = new AbortController();
-  const signal = _tileDownloadAbort.signal;
-  btn.textContent = t('cancelBtn');
-  // Pull the POI index into the SW's data cache while we're here. Someone who
-  // primes the map for offline use expects to be able to SEARCH it offline too,
-  // and the index is otherwise only fetched on the first search — which they
-  // may well make with no network.
-  _loadPlaceIndex();
-  let done = 0, failed = 0;
-  const update = () => { status.textContent = done + ' / ' + total + (failed ? ' (' + failed + ' ' + t('tileErrors') + ')' : ''); };
-  update();
-  let idx = 0;
-  async function worker() {
-    while (idx < urls.length && !signal.aborted) {
-      const u = urls[idx++];
-      try {
-        const r = await fetch(u, { signal });
-        if (!r.ok) failed++;
-      } catch { if (!signal.aborted) failed++; }
-      done++;
-      update();
-    }
-  }
-  await Promise.all(Array.from({length: 4}, worker));
-  _tileDownloadAbort = null;
-  btn.textContent = t('setOfflineBtn');
-  if (signal.aborted) return;
-  status.textContent = t('offlineDone', { ok: (done - failed), total });
-  try { localStorage.setItem('bm_map_cached_v1', String(Date.now())); } catch {}
 }
 
 function renderBookmarksBar() {
@@ -1851,9 +1777,10 @@ async function initPlanner() {
   // Leaflet only re-measures on window resize; the panel above the map grows and
   // shrinks on its own (focus mode, results), so watch the map box itself.
   if (window.ResizeObserver) new ResizeObserver(() => window._map.invalidateSize()).observe(document.getElementById('map'));
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
-    attribution:'© OpenStreetMap · Yerler: © Overture Maps', minZoom: MAP_MIN_ZOOM,
-    maxZoom: MAP_MAX_ZOOM, maxNativeZoom: MAP_NATIVE_MAX_ZOOM,
+  // crossOrigin: a CORS response is one the service worker can check and cache.
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    attribution:'<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> · Yerler: © Overture Maps', minZoom: MAP_MIN_ZOOM,
+    maxZoom: MAP_MAX_ZOOM, maxNativeZoom: MAP_NATIVE_MAX_ZOOM, crossOrigin: '',
   }).addTo(window._map);
   window._map.on('click',e=>{
     if(!allStops.size)return;
@@ -4168,8 +4095,7 @@ function _loadPlaceIndex() {
       // retries. Latching [] here would be permanent — [] is truthy, so every
       // later call short-circuits and all 6,400 POIs plus every deny rule stay
       // unavailable for the rest of the session, including after the network
-      // returns, and including when downloadOfflineMap() warms the index over a
-      // flaky connection before the user has searched even once.
+      // returns.
       _placeIndexLoad = null;
       return [];
     });
@@ -4540,7 +4466,7 @@ document.addEventListener('click', e => {
 // which also forbids passing a bare identifier as a handler argument.
 Object.assign(window, {
 applyAppUpdate, applyCustomTime, clearBookmarksData, clearRecentsData, closeStopDetail,
-  closeTrackPanel, closeTripDetail, deleteBookmark, dismissOnboarding, downloadOfflineMap,
+  closeTrackPanel, closeTripDetail, deleteBookmark, dismissOnboarding,
   endGuidedTrip, guidedAdvance, guidedBack, guidedRecenter, openCustomTime, openStopDetail,
   removeRecentDest, renderStopsList, requestNearbyOnce, resetOnboarding, resetPlanner,
   resetWalkRadius, resetWalkSpeed, saveLocationBookmark, selectTrackPath, setLang, setMode, setPlanMode, setPlanOffset,

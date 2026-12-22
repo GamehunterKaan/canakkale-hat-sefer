@@ -2071,6 +2071,10 @@ export async function _walkMatrix(sources, targets) {
 //    the planner's). origin/dest are {lat,lng}. Pure → unit-tested. ──
 // walkSpeedMpm is the only impurity here (it lives in ui's localStorage-backed
 // SETTINGS), so it's injected and defaulted to the shipped default.
+// Changing buses without a walk GPS can tell (the same stop, or one within
+// GUIDED_ARRIVE_M, as across the road) is no step of its own: you would be
+// there on entering it, and it would never advance. The WAIT for the next bus
+// carries it instead, as `transfer`: { fromStop, toStop, sameStop, walkMins }.
 export function buildGuidedSteps(m, origin, dest, { walkSpeedMpm = SETTINGS_DEFAULTS.walkSpeedMpm } = {}) {
   const wMins = meters => Math.max(1, Math.round(meters / walkSpeedMpm));
   const P = s => ({ lat: parseFloat(s.lat), lng: parseFloat(s.lng) });
@@ -2079,13 +2083,19 @@ export function buildGuidedSteps(m, origin, dest, { walkSpeedMpm = SETTINGS_DEFA
   const legs = m.isMultiLeg ? [m.leg1, m.leg2] : [{ path: m.path, route: m.route, board: m.board, alight: m.alight, boardIdx: m.boardIdx, alightIdx: m.alightIdx, walkB: m.walkB, walkA: m.walkA, ride: rideOf(m) || Math.round((m.sc || 0) * MINS_PER_STOP) }];
   const steps = [];
   steps.push({ type: 'WALK', from: origin, to: P(legs[0].board), toStop: legs[0].board, walkMins: wMins(legs[0].walkB) });
+  let transfer = null;
   for (let li = 0; li < legs.length; li++) {
     const L0 = legs[li];
     const stops = L0.path.busStopList || [], { bi: boardIdx, ai: alightIdx } = idxOf(L0);
-    steps.push({ type: 'WAIT', path: L0.path, route: L0.route, stops, boardId: L0.board.stopId, alightId: L0.alight.stopId, boardIdx, alightIdx, boardStop: L0.board });
+    steps.push({ type: 'WAIT', path: L0.path, route: L0.route, stops, boardId: L0.board.stopId, alightId: L0.alight.stopId, boardIdx, alightIdx, boardStop: L0.board, ...(transfer && { transfer }) });
     steps.push({ type: 'RIDE', path: L0.path, route: L0.route, stops, boardId: L0.board.stopId, alightId: L0.alight.stopId, boardIdx, alightIdx, boardStop: L0.board, alightStop: L0.alight, rideMins: (L0.ride ?? rideOf(L0)) });
     const nextLeg = legs[li + 1];
-    if (nextLeg) steps.push({ type: 'TRANSFER', from: P(L0.alight), to: P(nextLeg.board), fromStop: L0.alight, toStop: nextLeg.board, sameStop: (nextLeg.transferWalkM || 0) === 0, walkMins: nextLeg.transferWalkMins || 0 });
+    if (!nextLeg) continue;
+    transfer = { fromStop: L0.alight, toStop: nextLeg.board, sameStop: (nextLeg.transferWalkM || 0) === 0, walkMins: nextLeg.transferWalkMins || 0 };
+    if (!withinM(P(L0.alight), nextLeg.board, GUIDED_ARRIVE_M)) {
+      steps.push({ type: 'TRANSFER', from: P(L0.alight), to: P(nextLeg.board), ...transfer });
+      transfer = null;
+    }
   }
   const lastLeg = legs[legs.length - 1];
   steps.push({ type: 'WALK', from: P(lastLeg.alight), to: dest, fromStop: lastLeg.alight, walkMins: wMins(lastLeg.walkA) });

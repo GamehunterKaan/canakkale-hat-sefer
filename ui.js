@@ -15,12 +15,12 @@ import {
   MAP_BOUNDS, MINS_PER_STOP, SETTINGS_DEFAULTS, STR,
   WALK_DETOUR_FACTOR, _clockMin, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, LIVE_FRESH_MS, liveAgeSec,
   liveEnabled, fetchLiveLines, liveBusesOnPath, ridePosition, rideBus, liveApproaching, _liveMinsTo, lastBusRunning,
-  _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
+  cityNowMins, dayOffsetOf, _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
   findSchedEntry, guidedStepMet, haversine,
   routeSliceCoords, schedCodeNorm, schedTripsForPath, schedDepartures, scheduleForDay,
   todayParts, foldTr as _foldTr, scheduleHealth, lastTripsOnRoad, expressBase,
   _valhallaPost, _walkDistances, _walkMatrix, buildGuidedSteps, buildTripFromSpec, setSegmentModel,
-  getActiveRoutes, getActiveSchedule, planTrips,
+  getActiveRoutes, routesForDayOffset, getActiveSchedule, planTrips,
   getSchedule, setSchedule, getPathCache, setPathCache,
 } from './core.js';
 
@@ -79,7 +79,7 @@ function showScreen(name) {
 
 // Now in the service-day frame of the departures (after midnight is the
 // evening's tail, until 04:00).
-const schedNowMins = () => { const n = new Date(); return _schedFrame(n.getHours() * 60 + n.getMinutes()); };
+const schedNowMins = () => _schedNow();
 
 function countUpcoming(times) {
   if (!times?.length) return 0;
@@ -628,6 +628,7 @@ function applyStaticI18n() {
 // Re-render whatever is on screen so a language switch takes effect immediately.
 function refreshActiveI18n() {
   try { if (getSchedule()) rerenderSchedule(); } catch {}
+  planClockTick();
   try { if (currentMatches && currentMatches.length) renderPlannerResults(currentMatches); } catch {}
   try { if (tripMatch) showTripDetail(tripMatch, false, true); } catch {}
   // Planner guide (shown before any plan): re-render it for the current pick mode.
@@ -649,12 +650,16 @@ function setLang(l) {
 let planRel = 0, planAt = null;
 const _epochMin = () => Math.floor(Date.now() / 60000);
 const planOffset = () => planAt == null ? planRel : Math.max(0, planAt - _epochMin());
-// The planned clock minutes, counted from today's midnight (can pass 1440).
-const planMins = () => new Date().getHours() * 60 + new Date().getMinutes() + planOffset();
+// The planned minute in today's service-day frame, not wrapped: past its end it
+// is the next service day's (planDay), which has its own timetable.
+const planMins = () => _schedNow() + planOffset();
+const planDay = () => dayOffsetOf(planMins());
+// Is that also tomorrow on the calendar? (Before 04:00 the next service day starts today.)
+const planTomorrow = () => planDay() > 0 && cityNowMins() + planOffset() >= 1440;
+const planClockLabel = () => _fmtSched(planMins()) + (planTomorrow() ? t('tomorrowParen') : '');
 // Plan for the next `mins` o'clock (minutes since midnight): one already past today is tomorrow's.
 function setPlanClock(mins) {
-  const now = new Date().getHours() * 60 + new Date().getMinutes();
-  planAt = _epochMin() + (mins - now + 1440) % 1440;
+  planAt = _epochMin() + (mins - cityNowMins() + 1440) % 1440;
 }
 
 // The planner's time button: what the plan is for ("Now", "+30 min", "Arrive 18:30").
@@ -804,7 +809,7 @@ async function _applyTripDeepLink() {
   document.querySelectorAll('.plan-time-btn[data-offset]').forEach(b => b.classList.remove('active'));
   document.getElementById('btn-custom-time')?.classList.add('active');
   _syncPlanModeButtons();
-  setClockLabel((spec.m === 'arrive' ? t('tArrive') + ' ' : '') + spec.t);
+  setClockLabel(spec.m === 'arrive' ? t('tArrive') + ' ' + spec.t : planClockLabel());
 
   // 2. Place origin/dest through the normal path (markers, cards, recents) but
   //    keep applyPoint's "both set → findRoutes()" from racing the pinned trip.
@@ -847,10 +852,10 @@ async function _applyTripDeepLink() {
   // shown.
   const restoreNowMins = arriveActive() && arriveByMins <= _schedNow()
     ? _schedFrame(4 * 60)
-    : _schedFrame(planMins());
+    : planMins();
   const m = buildTripFromSpec({ origin: spec.o, dest: spec.d, legs: spec.legs }, {
-    pathCache: getPathCache(), dayData: getActiveRoutes(), settings: SETTINGS,
-    nowMins: restoreNowMins,
+    pathCache: getPathCache(), settings: SETTINGS,
+    nowMins: restoreNowMins,                  // also picks the day's timetable
     arriveByMins: arriveActive() ? arriveByMins : null,
     walkB, walkA,
   });
@@ -858,7 +863,7 @@ async function _applyTripDeepLink() {
   m._restoredFromTripLink = true;
   currentMatches = [m];
   hidePlannerGuide();
-  setHint(t('tripLinkRestored'));
+  setHint(t('tripLinkRestored') + (planTomorrow() ? ' ' + t('planningFor', { label: planClockLabel() }) : ''));
   renderPlannerResults(currentMatches);
   showTripDetail(m);
   expandPanel(1);
@@ -2069,8 +2074,7 @@ function openCustomTime() {
   const inp = document.getElementById('custom-time-input');
   // Pre-fill with current time
   if (!inp.value) {
-    const now = new Date();
-    inp.value = now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0');
+    inp.value = _fmtSched(cityNowMins());
   }
   inp.focus();
   inp.showPicker?.();
@@ -2098,22 +2102,24 @@ function applyCustomTime() {
   setPlanClock(h * 60 + m);
   // Update clock button label
   const ahead = planOffset() > 0;
-  setClockLabel(ahead ? val : null);
-  const hint = ahead ? t('planningFor',{label:val}) : '';
+  setClockLabel(ahead ? planClockLabel() : null);
+  const hint = ahead ? t('planningFor',{label:planClockLabel()}) : '';
   setHint(hint || (originStop && destStop ? t('hintRouteRefresh') : t('hintClickStart')));
   if (originStop && destStop) findRoutes();
 }
 
-// The chosen departure time has come: the plan is for now again.
-function expirePlanClock() {
-  if (planAt == null || planOffset() > 0) return;
+// Every minute: "tomorrow" on the button goes at midnight, and once the chosen
+// departure time has come the plan is for now again.
+function planClockTick() {
+  if (planAt == null) return;
+  if (planOffset() > 0) { setClockLabel(planClockLabel()); return; }
   planRel = 0; planAt = null;
   setClockLabel(null);
   document.querySelectorAll('.plan-time-btn[data-offset]').forEach(b => b.classList.toggle('active', b.dataset.offset === '0'));
   document.getElementById('btn-custom-time').classList.remove('active');
 }
-setInterval(expirePlanClock, 60000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) expirePlanClock(); });
+setInterval(planClockTick, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) planClockTick(); });
 
 function setMode(m){
   mode=m;
@@ -2295,9 +2301,8 @@ async function findRoutes(){
   const [trips, drive] = await Promise.all([
     planTrips({ lat: originClick.lat, lng: originClick.lng }, { lat: destClick.lat, lng: destClick.lng }, {
       pathCache: getPathCache(),
-      dayData: getActiveRoutes(),
       settings: SETTINGS,
-      nowMins: _schedFrame(planMins()),
+      nowMins: planMins(),                    // also picks the day's timetable
       arriveByMins: arriveActive() ? arriveByMins : null,
       walkCache: { get: _walkDistGet, set: _walkDistSet },
       isCancelled: () => gen !== _findGen,    // same generation semantics as before
@@ -2312,6 +2317,7 @@ async function findRoutes(){
   // `{list: []}` = genuinely no connection → render the empty state planTrips
   // used to paint itself.
   if (!trips) { _appendTaxiCard(); return; }
+  const when = planTomorrow() ? t('planningFor', { label: planClockLabel() }) + ' ' : '';
   if (!trips.list.length) {
     currentMatches = []; tripMatch = null; selectedMatch = null;
     clearDrawn();
@@ -2320,7 +2326,7 @@ async function findRoutes(){
     const noTripMsg = trips.failed ? t('planFailed') : !arriveActive() ? null
       : (arriveByMins <= _schedNow() ? t('arriveTimePast') : t('noTripInTime'));
     // One message: the warning line says it; the results area only keeps the taxi card.
-    setHint(noTripMsg || t('noConnectionLong'), true);
+    setHint(when + (noTripMsg || t('noConnectionLong')), true);
     document.getElementById('results').innerHTML = '';
     hidePanelHandle();
     _appendTaxiCard(); return;
@@ -2330,7 +2336,7 @@ async function findRoutes(){
   hidePlannerGuide();
   const hasMulti = trips.list.some(m => m.isMultiLeg);
   const base = hasMulti ? t('foundNMulti',{n:trips.list.length}) : t('foundN',{n:trips.list.length});
-  setHint(trips.relaxed ? base + ' ' + t('walksTooLong') : base, trips.relaxed);
+  setHint(when + (trips.relaxed ? base + ' ' + t('walksTooLong') : base), trips.relaxed);
   renderPlannerResults(trips.list); selectPlannerMatch(trips.list[0]);
   expandPanel(trips.list.length);
   _startPlannerTimer();
@@ -2388,7 +2394,7 @@ function renderPlannerResults(matches){
     } else {
       const hex=(m.route.routeColor||'aaaaaa').replace('#','').padStart(6,'0');
       // Live buses still heading to your board stop, soonest first.
-      const st = m.path.busStopList || [], bIdx = st.findIndex(s => s.stopId === m.board.stopId);
+      const st = m.path.busStopList || [], bIdx = m.boardIdx;
       const busChips = (bIdx >= 0 && !planningAhead() ? liveApproaching(st, m.buses || [], bIdx) : []).slice(0,3)
         .map(b=>'<span class="bus-chip">'+ic('bus')+esc(b.busLabel||t('activeShort'))+' · ~'+Math.max(1,Math.round(b.minsAway))+' '+t('min')+'</span>').join('');
       c.innerHTML =
@@ -2523,14 +2529,10 @@ function selectPlannerMatch(m, fitMap = true){
 
   // Only show stops between board and alight (inclusive); skip the rest
   const allStopsOnRoute = m.path.busStopList || [];
-  const boardIdx  = allStopsOnRoute.findIndex(s => s.stopId === m.board.stopId);
-  const alightIdx = allStopsOnRoute.findIndex(s => s.stopId === m.alight.stopId);
-  const tripStops = (boardIdx >= 0 && alightIdx >= 0)
-    ? allStopsOnRoute.slice(boardIdx, alightIdx + 1)
-    : allStopsOnRoute;
+  const tripStops = allStopsOnRoute.slice(m.boardIdx, m.alightIdx + 1);
 
-  for(const s of tripStops){
-    const isB=s.stopId===m.board.stopId, isA=s.stopId===m.alight.stopId;
+  for(const [k,s] of tripStops.entries()){
+    const isB=k===0, isA=k===tripStops.length-1;
     drawnLayers.push(L.marker([parseFloat(s.lat),parseFloat(s.lng)],{icon:mkStopIcon(isB?'#2563eb':isA?'#16a34a':'#'+ROUTE_COLOR,isB||isA?14:9),zIndexOffset:isB||isA?500:200})
       .bindTooltip((isB?'<span class="tt-board">'+ic('bus')+'</span>':isA?'<span class="tt-alight">'+ic('flag')+'</span>':'')+esc(s.stopName),{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
       .on('click', () => openStopOnMap(s.stopId))
@@ -2572,19 +2574,16 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
   }
 
   // Per-leg stop markers between board and alight (transfer point gets the 🔁)
-  function drawLegStops(path, board, alight, legColorHex, boardIsTransfer) {
-    const stops = path.busStopList || [];
-    const bIdx = stops.findIndex(s => s.stopId === board.stopId);
-    const aIdx = stops.findIndex(s => s.stopId === alight.stopId);
-    const trip = (bIdx >= 0 && aIdx >= 0) ? stops.slice(bIdx, aIdx + 1) : stops;
-    for (const s of trip) {
-      const isB = s.stopId === board.stopId, isA = s.stopId === alight.stopId;
+  function drawLegStops(leg, legColorHex, boardIsTransfer) {
+    const trip = (leg.path.busStopList || []).slice(leg.boardIdx, leg.alightIdx + 1);
+    for (const [k, s] of trip.entries()) {
+      const isB = k === 0, isA = k === trip.length - 1;
       const color  = isB ? (boardIsTransfer ? '#f59e0b' : '#2563eb')
-                  : isA ? (alight === m.leg2.alight ? '#16a34a' : '#f59e0b')
+                  : isA ? (leg === m.leg2 ? '#16a34a' : '#f59e0b')
                   : '#'+legColorHex;
       const xferTip = '<span class="tt-xfer">' + ic('transfer') + '</span>';
       const prefix = isB ? (boardIsTransfer ? xferTip : '<span class="tt-board">' + ic('bus') + '</span>')
-                  : isA ? (alight === m.leg2.alight ? '<span class="tt-alight">' + ic('flag') + '</span>' : xferTip)
+                  : isA ? (leg === m.leg2 ? '<span class="tt-alight">' + ic('flag') + '</span>' : xferTip)
                   : '';
       drawnLayers.push(L.marker([parseFloat(s.lat), parseFloat(s.lng)], {
         icon: mkStopIcon(color, isB || isA ? 14 : 9),
@@ -2594,8 +2593,8 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
         .addTo(window._map));
     }
   }
-  drawLegStops(m.leg1.path, m.leg1.board, m.leg1.alight, HEX_L1, false);
-  drawLegStops(m.leg2.path, m.leg2.board, m.leg2.alight, HEX_L2, m.leg2.transferWalkM === 0);
+  drawLegStops(m.leg1, HEX_L1, false);
+  drawLegStops(m.leg2, HEX_L2, m.leg2.transferWalkM === 0);
 
   // Live buses for both legs (the second call keeps the first's markers).
   drawBuses(m.leg1.buses || [], HEX_L1, m.leg1.path.displayRouteCode, m.leg1.path.busStopList);
@@ -2951,23 +2950,22 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   if (m.isMultiLeg) { _showMultiLegTripDetail(m); return; }
 
   const stops   = m.path.busStopList || [];
-  const boardIdx  = stops.findIndex(s => s.stopId === m.board.stopId);
-  const alightIdx = stops.findIndex(s => s.stopId === m.alight.stopId);
-  const tripStops = (boardIdx >= 0 && alightIdx >= 0) ? stops.slice(boardIdx, alightIdx + 1) : [];
+  const { boardIdx, alightIdx } = m;
+  const tripStops = stops.slice(boardIdx, alightIdx + 1);
 
   // Time estimates
   const walkToMins   = Math.max(1, Math.round(m.walkB / SETTINGS.walkSpeedMpm));
   const walkFromMins = Math.max(1, Math.round(m.walkA / SETTINGS.walkSpeedMpm));
 
   // ── Schedule lookup ──────────────────────────────────────────────────────────
-  const nowMins    = _schedFrame(planMins());   // service-day frame, matches the trips' minutes
+  const nowMins    = planMins(), day = planDay();   // service-day frame, matches the trips' minutes
   // Trips that call at the board stop and stay on to the alight stop, in the
   // order they pass it (a trip starting down the line counts from there).
-  const trips = _tripsAt(m.path, m.board.stopId, m.alight.stopId);
+  const trips = _tripsAt(m, day);
 
   // For each trip, calculate when the bus reaches the boarding stop (recorded
   // segment times, else GTFS offsets, else flat per stop: _travelToStopMins).
-  const travelToBoard = _travelToStopMins(boardIdx >= 0 ? stops[boardIdx] : m.board, m._boardAt ?? nowMins + walkToMins);
+  const travelToBoard = _travelToStopMins(stops[boardIdx], m._boardAt ?? nowMins + walkToMins);
 
   // The first bus you can catch: one that reaches the stop after you do, as
   // the planner counts it. The wait runs from your arrival, not from now.
@@ -2977,16 +2975,14 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     const boardMins = trip.mins + travelToBoard;
     if (boardMins >= atStopMins) { nextDep = { time: trip.time, boardMins, trip }; break; }
   }
-  // All of today's buses already departed — wrap to first bus tomorrow
+  // All of the day's buses already departed — wrap to the next day's first bus
   if (!nextDep && trips.length) {
-    const trip = trips[0];
-    nextDep = { time: trip.time, boardMins: trip.mins + travelToBoard + 1440, trip, tomorrow: true };
+    const trip = _tripsAt(m, day + 1)[0];
+    if (trip) nextDep = { time: trip.time, boardMins: trip.mins + travelToBoard, trip, tomorrow: true };
   }
 
   const rideAt   = m._boardAt ?? nextDep?.boardMins ?? nowMins + walkToMins;
-  const rideMins = (boardIdx >= 0 && alightIdx >= 0)
-    ? Math.round(_rideMins(stops, boardIdx, alightIdx, rideAt))
-    : Math.round(m.sc * MINS_PER_STOP);
+  const rideMins = Math.round(_rideMins(stops, boardIdx, alightIdx, rideAt));
 
   // ── Live buses (only when planning for now) ──────────────────────────────────
   // A bus already at the board stop, ones on their way (soonest first) and ones
@@ -2994,11 +2990,9 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   // for the wait: one arriving up to REACH_GRACE_MIN before you still does.
   const liveNow   = !planningAhead() && Array.isArray(m.buses);
   const liveBuses = liveNow ? m.buses.filter(b => b.onRoute) : [];
-  const atStop    = boardIdx >= 0 ? liveBuses.filter(b => b.stopIdx === boardIdx && b.atStop) : [];
-  const approaching = boardIdx >= 0 ? liveApproaching(stops, liveBuses, boardIdx, nowMins) : [];
-  const onBoard   = (boardIdx >= 0 && alightIdx >= 0)
-    ? liveBuses.filter(b => b.stopIdx >= boardIdx && b.stopIdx < alightIdx && !(b.stopIdx === boardIdx && b.atStop))
-    : [];
+  const atStop    = liveBuses.filter(b => b.stopIdx === boardIdx && b.atStop);
+  const approaching = liveApproaching(stops, liveBuses, boardIdx, nowMins);
+  const onBoard   = liveBuses.filter(b => b.stopIdx >= boardIdx && b.stopIdx < alightIdx && !(b.stopIdx === boardIdx && b.atStop));
   const reachable = approaching.filter(b => b.minsAway >= walkToMins - REACH_GRACE_MIN);
   const atStopReachable = atStop.length > 0 && walkToMins <= REACH_GRACE_MIN;
   const liveWait  = atStopReachable ? 0 : reachable.length ? Math.max(0, Math.round(reachable[0].minsAway - walkToMins)) : Infinity;
@@ -3035,9 +3029,10 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     waitIsLive = true;
   } else if (nextDep) {
     waitMins   = Math.max(0, Math.round(nextDep.boardMins - atStopMins));
-    waitLabel  = nextDep.tomorrow ? t('waitDepartTomorrow',{time:nextDep.time}) : t('waitDepart',{time:nextDep.time});
+    const tomorrow = nextDep.tomorrow || planTomorrow();
+    waitLabel  = tomorrow ? t('waitDepartTomorrow',{time:nextDep.time}) : t('waitDepart',{time:nextDep.time});
     const arrClock = _fmtSched(nextDep.boardMins);
-    waitDetail = nextDep.tomorrow ? t('arrivesAtTomorrow',{time:arrClock}) : t('arrivesAt',{time:arrClock});
+    waitDetail = tomorrow ? t('arrivesAtTomorrow',{time:arrClock}) : t('arrivesAt',{time:arrClock});
   } else {
     waitMins   = 999;
     waitLabel  = t('schedUnknown');
@@ -3178,8 +3173,8 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     html += '<div class="trip-section-title">'+t('routeStops')+'</div>';
     html += '<div class="tl"><div class="tl-line"></div>';
     tripStops.forEach((s, k) => {
-      const isBoard  = s.stopId === m.board.stopId;
-      const isAlight = s.stopId === m.alight.stopId;
+      const isBoard  = k === 0;
+      const isAlight = k === tripStops.length - 1;
       const hasBus   = busAtIdx.has(boardIdx + k);
       const dotCls   = isBoard ? 'board' : isAlight ? 'alight' : hasBus ? 'bus' : '';
       html += '<div class="tl-item">'
@@ -3207,8 +3202,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
 // One line naming the nearest live bus heading to a leg's board stop.
 function _legLiveLine(leg) {
   if (planningAhead() || !Array.isArray(leg.buses)) return '';
-  const st = leg.path.busStopList || [], i = st.findIndex(s => s.stopId === leg.board.stopId);
-  if (i < 0) return '';
+  const st = leg.path.busStopList || [], i = leg.boardIdx;
   const here = leg.buses.find(b => b.onRoute && b.stopIdx === i && b.atStop);
   if (here) return '<div class="journey-detail live-near">'+ic('bus')+' '+esc(here.busLabel||t('activeShort'))+' · '+t('busArrivedExcl')+'</div>';
   const a = liveApproaching(st, leg.buses, i)[0];
@@ -3458,9 +3452,8 @@ async function guidedTick() {
       if (!guided.active || step !== guided.steps[guided.idx]) return;
       step.buses = buses || undefined;
       guidedDrawBuses(step);
-      const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-      if (step.type === 'WAIT' && buses && bi >= 0 && !step._busAlerted
-          && buses.some(b => b.onRoute && b.stopIdx === bi && b.atStop)) { step._busAlerted = true; guidedAlert(); }
+      if (step.type === 'WAIT' && buses && !step._busAlerted
+          && buses.some(b => b.onRoute && b.stopIdx === step.boardIdx && b.atStop)) { step._busAlerted = true; guidedAlert(); }
     } catch {} finally { guided.fetching = false; }
   }
   if (guided.active && step === guided.steps[guided.idx]) guidedRenderBanner();
@@ -3485,8 +3478,7 @@ function guidedDrawBuses(step) {
 // { mins, bus, here } or null (live off/unknown, or none catchable).
 function _gLiveWait(step) {
   if (!Array.isArray(step.buses)) return null;
-  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-  if (bi < 0) return null;
+  const bi = step.boardIdx;
   const here = step.buses.find(b => b.onRoute && b.stopIdx === bi && b.atStop);
   if (here) return { mins: 0, bus: here, here: true };
   const a = liveApproaching(step.stops, step.buses, bi)[0];
@@ -3557,14 +3549,9 @@ function drawGuidedStep(step) {
     if (slice.length > 1) add(L.polyline(slice, { color: '#f59e0b', weight: 6, opacity: .95 }));
     const bp = C(step.boardStop), ap = C(step.alightStop);
     // Intermediate stops along the ride (board → alight), like the planner shows.
-    const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-    const ai = step.stops.findIndex(s => s.stopId === step.alightId);
-    if (bi >= 0 && ai > bi) {
-      for (let i = bi + 1; i < ai; i++) {
-        const s = step.stops[i];
-        add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f59e0b', weight: 2, fillColor: '#ffffff', fillOpacity: 1 })
-          .bindTooltip(esc(s.stopName), { direction: 'top' }));
-      }
+    for (const s of step.stops.slice(step.boardIdx + 1, step.alightIdx)) {
+      add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f59e0b', weight: 2, fillColor: '#ffffff', fillOpacity: 1 })
+        .bindTooltip(esc(s.stopName), { direction: 'top' }));
     }
     add(L.marker(bp, { icon: mkStopIcon('#2563eb', 13) }).bindTooltip(ic('bus') + esc(step.boardStop.stopName), { direction: 'top' }));
     add(L.marker(ap, { icon: mkStopIcon('#16a34a', 15) }).bindTooltip(ic('flag') + esc(step.alightStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
@@ -3575,12 +3562,11 @@ function drawGuidedStep(step) {
 }
 
 // The trips of a path's timetable that call at the board stop and stay on to
-// the alight stop, by path-origin minute (core schedTripsForPath).
-function _tripsAt(path, boardId, alightId) {
-  const stops = path.busStopList || [];
-  const bi = stops.findIndex(s => s.stopId === boardId), ai = stops.findIndex(s => s.stopId === alightId);
-  const trips = schedTripsForPath(findSchedEntry(getActiveRoutes(), path.displayRouteCode), path);
-  return bi < 0 ? trips : trips.filter(trip => trip.start <= bi && Math.max(bi, ai) <= trip.end);
+// the alight stop, by path-origin minute (core schedTripsForPath). `leg` is a
+// match, a transfer leg or a guided step; `day` counts service days from today.
+function _tripsAt({ path, boardIdx, alightIdx }, day = 0) {
+  return schedTripsForPath(findSchedEntry(routesForDayOffset(day), path.displayRouteCode), path, undefined, day)
+    .filter(trip => trip.start <= boardIdx && alightIdx <= trip.end);
 }
 
 // ── Live, adaptive ETA ──────────────────────────────────────────────────────
@@ -3588,16 +3574,16 @@ function _tripsAt(path, boardId, alightId) {
 // its alight stop, by path-origin minute. A trip's `mins` plus the travel time
 // to the board stop is when it calls there; `time` is its printed departure.
 function _gSchedTimes(step) {
-  return _tripsAt(step.path, step.boardId, step.alightId);
+  return _tripsAt(step);
 }
 // Minutes to wait for the next scheduled bus at the board stop, given you're
 // there at fromMin (clock minutes). Wraps to tomorrow if all buses have gone.
 function _gSchedWait(step, fromMin) {
   const trips = _gSchedTimes(step);
   if (!trips.length) return { mins: 20, time: null };
-  const travel = _travelToStopMins(step.stops.find(s => s.stopId === step.boardId) || step.boardStop, fromMin);
-  for (const trip of trips) { const bm = trip.mins + travel; if (bm >= fromMin) return { mins: bm - fromMin, time: trip.time }; }
-  return { mins: trips[0].mins + travel + 1440 - fromMin, time: trips[0].time };
+  const travel = _travelToStopMins(step.boardStop, fromMin);
+  for (const trip of [...trips, ..._tripsAt(step, 1)]) { const bm = trip.mins + travel; if (bm >= fromMin) return { mins: bm - fromMin, time: trip.time }; }
+  return { mins: 20, time: null };
 }
 // Adaptive pace: observed minutes-per-stop (EWMA) plus any "overage" if we've
 // been stuck on the current stop longer than expected (bus late / slow leg).
@@ -3619,9 +3605,8 @@ function _gPace(curIdx, base = MINS_PER_STOP) {
 // are at or last passed (`cur`), how far on to the next (`frac`), and the
 // live bus they are on (`mine`, null = not known).
 function _gRideIdx(step) {
-  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-  const ai = step.stops.findIndex(s => s.stopId === step.alightId);
-  const pos = lastUserPos && bi >= 0 && ai >= bi ? ridePosition(step.path, lastUserPos, bi, ai) : null;
+  const bi = step.boardIdx, ai = step.alightIdx;
+  const pos = lastUserPos ? ridePosition(step.path, lastUserPos, bi, ai) : null;
   const mine = pos?.onRoute ? rideBus(step.buses, pos.along, step._myBusId) : null;
   if (mine) step._myBusId = mine.id;
   return { bi, ai, cur: pos ? pos.idx : bi, frac: pos ? pos.frac : 0, atStop: !!pos?.atStop, mine };
@@ -3663,8 +3648,8 @@ function guidedEtaHtml() {
 // WAIT detail: live buses heading here, then the scheduled departures.
 function guidedWaitDetail(step) {
   let html = '';
-  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-  if (Array.isArray(step.buses) && bi >= 0) {
+  const bi = step.boardIdx;
+  if (Array.isArray(step.buses)) {
     const here = step.buses.filter(b => b.onRoute && b.stopIdx === bi && b.atStop);
     const appr = liveApproaching(step.stops, step.buses, bi).slice(0, 4);
     if (here.length || appr.length) {
@@ -3719,7 +3704,7 @@ function guidedWaitText(step) {
   if (lv && lv.here) return t('navBusHere');
   if (lv) return t('navBusApproaching', { n: lv.bus.stopsAway }) + ' · ~' + Math.max(1, Math.round(lv.mins)) + ' ' + t('min');
   const now = _schedNow();   // service-day frame, matches the trips' minutes
-  const travel = _travelToStopMins(step.stops.find(s => s.stopId === step.boardId) || step.boardStop, now);
+  const travel = _travelToStopMins(step.boardStop, now);
   for (const trip of _gSchedTimes(step)) {
     const bm = trip.mins + travel;
     if (bm >= now) return t('navNextDep', { time: trip.time, mins: Math.max(0, Math.round(bm - now)) });

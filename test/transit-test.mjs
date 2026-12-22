@@ -367,7 +367,7 @@ try {
     const ui = readFileSync(new URL('../ui.js', import.meta.url), 'utf8');
     const context = vm.createContext({
       document: { getElementById: id => elements.get(id), createElement: () => new Element() },
-      getSchedule: () => data, scheduleForDay, schedDepartures, todayParts: () => day, _schedFrame, _tmMin,
+      getSchedule: () => data, scheduleForDay, schedDepartures, todayParts: () => day, _schedNow: () => _schedFrame(12 * 60), _tmMin,
       renderScheduleHealth() {}, highlightNextTimes() {}, SCHED_DAY_LABELS_EN: {},
       switchSchedTab: id => { activeTab = id; }, t: createT(() => 'tr'),
       esc: value => String(value), liveEnabled: () => true, lang: () => 'tr',

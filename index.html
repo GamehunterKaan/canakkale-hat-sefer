@@ -1025,8 +1025,8 @@
 </svg>
 
 <div id="updateToast">
-  <span>Yeni sürüm hazır</span>
-  <button onclick="applyAppUpdate()">Yenile</button>
+  <span data-i18n="updateReady">Yeni sürüm hazır</span>
+  <button onclick="applyAppUpdate()" data-i18n="updateBtn">Yenile</button>
 </div>
 <header id="appHeader">
   <div class="brand">
@@ -1221,13 +1221,6 @@
         </div>
         <input type="range" class="settings-range" id="walkSpeedSlider" min="50" max="100" step="2">
         <div class="settings-hint" data-i18n="setWalkSpeedHint">ETA hesaplaması için kullanılır. Varsayılan 72 m/dk (≈4.3 km/sa).</div>
-      </div>
-
-      <div class="settings-group">
-        <div class="settings-label" data-i18n="setOffline">Çevrimdışı harita</div>
-        <button id="mapCacheBtn" class="settings-action" onclick="downloadOfflineMap()" data-i18n="setOfflineBtn">Haritayı offline indir</button>
-        <div id="mapCacheHint" class="settings-hint" data-i18n="setOfflineHint">Çanakkale bölgesindeki harita karoları cihaza indirilir. İnternet yokken bile bu alanda kaydırma/yakınlaştırma çalışır.</div>
-        <div id="mapCacheStatus" class="settings-hint"></div>
       </div>
 
       <div class="settings-group">

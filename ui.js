@@ -12,18 +12,15 @@
 
 // Headless logic — usable without the page. See ./core.js.
 import {
-  GUIDED_ARRIVE_M, GUIDED_BOARDED_M, MAP_BOUNDS, MAX_NEAR_STOPS, MAX_WAIT_MIN, MINS_PER_STOP,
-  SETTINGS_DEFAULTS, STR, TAXI_TARIFF, TRANSFER_CROSS_ROAD_M,
-  TRANSFER_ETA_TOLERANCE_MIN, TRANSFER_PENALTY_MIN, TRANSFER_WALK_MAX_M, VALHALLA_HOST,
-  WALK_DETOUR_FACTOR, WALK_RELAX_MULT, _clockMin, _isLastSefer, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, LIVE_FRESH_MS, liveAgeSec,
+  MAP_BOUNDS, MINS_PER_STOP, SETTINGS_DEFAULTS, STR,
+  WALK_DETOUR_FACTOR, _clockMin, REACH_GRACE_MIN, LIVE_REFRESH_MS, LIVE_STALE_MS, LIVE_FRESH_MS, liveAgeSec,
   liveEnabled, fetchLiveLines, liveBusesOnPath, ridePosition, rideBus, liveApproaching, _liveMinsTo, lastBusRunning,
-  _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
-  _untilClock, _waitFromTimes, findSchedEntry, guidedStepMet, haversine, movedPast,
-  pickSchedDir, routeSliceCoords, schedCodeNorm, schedTripsForPath, schedDepartures, scheduleForDay,
-  todayParts, withinM, foldTr as _foldTr, scheduleHealth, lastTripsOnRoad, expressBase,
-  VALHALLA_COOLDOWN_MS, VALHALLA_FAIL_THRESHOLD, WALK_ROUTE_TIMEOUT_MS,
+  cityNowMins, dayOffsetOf, _nextTimes, _rideMins, _schedFrame, _schedNow, _taxiEstimate, _tmMin, _travelToStopMins, _travelFromTerminal,
+  findSchedEntry, guidedStepMet, haversine,
+  routeSliceCoords, schedCodeNorm, schedTripsForPath, schedDepartures, scheduleForDay,
+  todayParts, foldTr as _foldTr, scheduleHealth, lastTripsOnRoad, expressBase,
   _valhallaPost, _walkDistances, _walkMatrix, buildGuidedSteps, buildTripFromSpec, setSegmentModel,
-  getActiveRoutes, getActiveSchedule, planTrips,
+  getActiveRoutes, routesForDayOffset, getActiveSchedule, planTrips,
   getSchedule, setSchedule, getPathCache, setPathCache,
 } from './core.js';
 
@@ -35,13 +32,12 @@ const CACHE_KEY = 'canakkale_bus_v7';
 const STATUS_CACHE_KEY = 'canakkale_schedule_status_v1';
 
 // Zoom range for the map. Its bounds (MAP_BOUNDS) come from core.js, shared with
-// the POI build; the tile pre-cache covers exactly that box at every allowed
-// zoom, so panning/zooming inside it works fully offline.
+// the POI build.
 const MAP_MIN_ZOOM = 13;
 // Interactive zoom goes to 19 so you can separate two stops that sit almost on
 // top of each other. Tiles are only fetched/cached up to MAP_NATIVE_MAX_ZOOM
-// (16) — beyond that Leaflet upscales the z16 tile, so offline stays intact and
-// the tile cache doesn't balloon.
+// (16) — beyond that Leaflet upscales the z16 tile, so the tile cache doesn't
+// balloon.
 const MAP_MAX_ZOOM = 19;
 const MAP_NATIVE_MAX_ZOOM = 16;
 
@@ -83,7 +79,7 @@ function showScreen(name) {
 
 // Now in the service-day frame of the departures (after midnight is the
 // evening's tail, until 04:00).
-const schedNowMins = () => { const n = new Date(); return _schedFrame(n.getHours() * 60 + n.getMinutes()); };
+const schedNowMins = () => _schedNow();
 
 function countUpcoming(times) {
   if (!times?.length) return 0;
@@ -92,10 +88,11 @@ function countUpcoming(times) {
 }
 
 // ── Schedule tab ──────────────────────────────────────────────────────────────
-let schedTab = null;          // currently displayed schedule id
 let schedTodayId = null, schedTodayRoutes = {}; // today's tab — the one whose cards track what's still running
+let schedDayYmd = null;       // the service day the tabs were rendered for
+let schedPickedTab = null;    // the tab the user opened, null = today's
+let schedLoadFailed = false;  // no timetable could be loaded: retried by retryFailedLoads
 function switchSchedTab(sid) {
-  schedTab = sid;
   document.querySelectorAll('.s-tab-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.sid === sid);
   });
@@ -234,7 +231,7 @@ async function loadScheduleData(forceRefresh) {
   let data = null;
   try { data = await fetchScheduleFresh(); }   // network first (cache-busted, bypasses SW, timed out)
   catch { data = _savedSchedule(); }           // offline / unreachable → saved storage copy
-  if (!data) throw new Error('schedule.json alınamadı');
+  if (!data) throw new Error('schedule.json');   // shown after t('schedLoadFail')
 
   applyScheduleData(data);
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}
@@ -254,11 +251,7 @@ async function refreshScheduleInBackground(shownFetchedAt) {
   if (!(data.fetchedAt > (shownFetchedAt || 0))) return; // nothing newer
   applyScheduleData(data);
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}
-  if (document.getElementById('schedTabs')?.children.length) {
-    const keep = schedTab;
-    renderSchedule();
-    if (keep && document.getElementById('routes-' + keep)) switchSchedTab(keep);
-  }
+  if (document.getElementById('schedTabs')?.children.length || schedLoadFailed) rerenderSchedule();
   renderScheduleHealth();
   applyDeepLink();
 }
@@ -272,6 +265,12 @@ function setSchedProgress(pct, msg, isError) {
 }
 
 // ── Render schedule ───────────────────────────────────────────────────────────
+// Render again, keeping the tab the user opened (today's tab follows the day).
+function rerenderSchedule() {
+  const keep = schedPickedTab;
+  renderSchedule();
+  if (keep && document.getElementById('routes-' + keep)) switchSchedTab(keep);
+}
 function renderSchedule() {
   renderScheduleHealth();
   if (!getSchedule()?.schedules?.length) {
@@ -280,8 +279,11 @@ function renderSchedule() {
   }
 
   document.getElementById('schedLoading').style.display = 'none';
+  schedLoadFailed = false;
 
-  const active = scheduleForDay(getSchedule().schedules, todayParts());
+  const today = todayParts();
+  const active = scheduleForDay(getSchedule().schedules, today);
+  schedDayYmd = today.ymd;
   const activeId = active?.id;
   schedTodayId = activeId; schedTodayRoutes = active?.routes || {};
   const tabRow   = document.getElementById('schedTabs');
@@ -301,7 +303,7 @@ function renderSchedule() {
     btn.className   = 's-tab-btn';
     btn.dataset.sid = s.id;
     btn.textContent = schedDayLabel(s.label) || s.id;
-    btn.onclick     = () => switchSchedTab(s.id);
+    btn.onclick     = () => { schedPickedTab = s.id === schedTodayId ? null : s.id; switchSchedTab(s.id); };
     tabRow.appendChild(btn);
 
     const panel = document.createElement('div');
@@ -470,9 +472,9 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
 
 function highlightNextTimes() {
   const nowMins = schedNowMins();
-  // Only highlight chips in the currently-visible tab
+  // Only today's tab, while it is open: another day's departures are neither past nor next
   const visible = document.querySelector('.sched-content.visible');
-  if (!visible) return;
+  if (!visible || visible.id !== 'routes-' + schedTodayId) return;
   visible.querySelectorAll('.time-chip').forEach(chip => {
     const [h, m] = chip.dataset.time.split(':').map(Number);
     const mins   = h < 4 ? h * 60 + m + 1440 : h * 60 + m;
@@ -484,7 +486,7 @@ function highlightNextTimes() {
     const next = upcoming.find(c => parseInt(c.dataset.time) >= 4) || upcoming[0];
     if (next) next.classList.add('next');
   });
-  if (visible.id === 'routes-' + schedTodayId) updateTodayCards(visible);
+  updateTodayCards(visible);
 }
 
 // Today's card headers: runs left, or — once every departure has left — whether
@@ -536,6 +538,7 @@ async function refreshSchedule() {
     renderSchedule();
   } catch(e) {
     setSchedProgress(100, t('schedError',{err:e.message}), true);
+    schedLoadFailed = true;
     if (getSchedule()) renderSchedule();
   }
 }
@@ -554,24 +557,30 @@ setTimeout(async () => {
     applyDeepLink();
   } catch(e) {
     setSchedProgress(100, t('schedLoadFail',{err:e.message}), true);
+    schedLoadFailed = true;
   }
 }, 0);
 
-setInterval(highlightNextTimes, 60000);
+// Every minute and on return to the app: move the past/next marks on, and when
+// the service day has changed (at 04:00, todayParts) render the new day.
+function scheduleTick() {
+  if (schedDayYmd && schedDayYmd !== todayParts().ymd) rerenderSchedule();
+  else highlightNextTimes();
+}
+setInterval(scheduleTick, 60000);
+
+// A first load that failed is tried again when the network or the user is back.
+async function retryFailedLoads() {
+  if (stopsLoadFailed) loadPlannerStops();
+  if (!schedLoadFailed) return;
+  schedLoadFailed = false;
+  await refreshSchedule();
+  if (getSchedule()) applyDeepLink();
+}
+window.addEventListener('online', retryFailedLoads);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { retryFailedLoads(); scheduleTick(); } });
 
 setInterval(() => { if (!document.hidden) loadScheduleStatus(); }, 5 * 60000);
-
-// Auto-refresh at midnight each day
-function scheduleMidnightRefresh() {
-  const now  = new Date();
-  const next = new Date(now);
-  next.setHours(24, 0, 10, 0); // 00:00:10 tomorrow (10s past midnight for safety)
-  setTimeout(async () => {
-    await refreshSchedule();
-    scheduleMidnightRefresh(); // set up the next night
-  }, next - now);
-}
-scheduleMidnightRefresh();
 
 function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
@@ -618,7 +627,8 @@ function applyStaticI18n() {
 }
 // Re-render whatever is on screen so a language switch takes effect immediately.
 function refreshActiveI18n() {
-  try { if (getSchedule()) renderSchedule(); } catch {}
+  try { if (getSchedule()) rerenderSchedule(); } catch {}
+  planClockTick();
   try { if (currentMatches && currentMatches.length) renderPlannerResults(currentMatches); } catch {}
   try { if (tripMatch) showTripDetail(tripMatch, false, true); } catch {}
   // Planner guide (shown before any plan): re-render it for the current pick mode.
@@ -634,7 +644,23 @@ function setLang(l) {
   refreshActiveI18n();
 }
 
-let planOffset = 0; // minutes into the future to plan for
+// When the plan departs: a preset is relative ("+30 min", planRel minutes from
+// now); a chosen clock time is absolute (planAt, in epoch minutes) and stays put
+// while time passes. planOffset() is either one in minutes from now.
+let planRel = 0, planAt = null;
+const _epochMin = () => Math.floor(Date.now() / 60000);
+const planOffset = () => planAt == null ? planRel : Math.max(0, planAt - _epochMin());
+// The planned minute in today's service-day frame, not wrapped: past its end it
+// is the next service day's (planDay), which has its own timetable.
+const planMins = () => _schedNow() + planOffset();
+const planDay = () => dayOffsetOf(planMins());
+// Is that also tomorrow on the calendar? (Before 04:00 the next service day starts today.)
+const planTomorrow = () => planDay() > 0 && cityNowMins() + planOffset() >= 1440;
+const planClockLabel = () => _fmtSched(planMins()) + (planTomorrow() ? t('tomorrowParen') : '');
+// Plan for the next `mins` o'clock (minutes since midnight): one already past today is tomorrow's.
+function setPlanClock(mins) {
+  planAt = _epochMin() + (mins - cityNowMins() + 1440) % 1440;
+}
 
 // The planner's time button: what the plan is for ("Now", "+30 min", "Arrive 18:30").
 // null = planning for now; kept as state so a language switch can redraw it.
@@ -657,7 +683,7 @@ const arriveActive = () => planMode === 'arrive' && arriveByMins != null;
 // OR an arrive-by deadline). Step-by-step mode starts now, so it is off. A trip
 // restored from a shared link is still allowed into step-by-step mode because
 // following that pinned itinerary is the purpose of the link.
-const planningAhead = () => planOffset > 0 || arriveActive();
+const planningAhead = () => planOffset() > 0 || arriveActive();
 const canStartGuidedTrip = m => !!m && (!planningAhead() || m._restoredFromTripLink === true);
 
 // Set while a shared-trip deep link restores origin/dest through applyPoint:
@@ -773,18 +799,17 @@ async function _applyTripDeepLink() {
   planMode = spec.m;
   if (spec.m === 'arrive') {
     arriveByMins = _schedFrame(h * 60 + mn);
-    planOffset = 0;
+    planRel = 0; planAt = null;
   } else {
     arriveByMins = null;
-    const nowRaw = new Date().getHours() * 60 + new Date().getMinutes();
-    planOffset = (h * 60 + mn - nowRaw + 1440) % 1440; // same wrap rule as applyCustomTime
+    setPlanClock(h * 60 + mn);
   }
   const inp = document.getElementById('custom-time-input');
   if (inp) inp.value = spec.t;
   document.querySelectorAll('.plan-time-btn[data-offset]').forEach(b => b.classList.remove('active'));
   document.getElementById('btn-custom-time')?.classList.add('active');
   _syncPlanModeButtons();
-  setClockLabel((spec.m === 'arrive' ? t('tArrive') + ' ' : '') + spec.t);
+  setClockLabel(spec.m === 'arrive' ? t('tArrive') + ' ' + spec.t : planClockLabel());
 
   // 2. Place origin/dest through the normal path (markers, cards, recents) but
   //    keep applyPoint's "both set → findRoutes()" from racing the pinned trip.
@@ -827,10 +852,10 @@ async function _applyTripDeepLink() {
   // shown.
   const restoreNowMins = arriveActive() && arriveByMins <= _schedNow()
     ? _schedFrame(4 * 60)
-    : _schedFrame(new Date().getHours() * 60 + new Date().getMinutes() + planOffset);
+    : planMins();
   const m = buildTripFromSpec({ origin: spec.o, dest: spec.d, legs: spec.legs }, {
-    pathCache: getPathCache(), dayData: getActiveRoutes(), settings: SETTINGS,
-    nowMins: restoreNowMins,
+    pathCache: getPathCache(), settings: SETTINGS,
+    nowMins: restoreNowMins,                  // also picks the day's timetable
     arriveByMins: arriveActive() ? arriveByMins : null,
     walkB, walkA,
   });
@@ -838,7 +863,7 @@ async function _applyTripDeepLink() {
   m._restoredFromTripLink = true;
   currentMatches = [m];
   hidePlannerGuide();
-  setHint(t('tripLinkRestored'));
+  setHint(t('tripLinkRestored') + (planTomorrow() ? ' ' + t('planningFor', { label: planClockLabel() }) : ''));
   renderPlannerResults(currentMatches);
   showTripDetail(m);
   expandPanel(1);
@@ -853,8 +878,7 @@ function _tripShareUrl(m) {
   q.set('trip', '1');
   const pt = p => p.lat.toFixed(5) + ',' + p.lng.toFixed(5);
   q.set('o', pt(originClick)); q.set('d', pt(destClick));
-  const effMins = arriveActive() ? arriveByMins
-    : (new Date().getHours() * 60 + new Date().getMinutes() + planOffset) % 1440;
+  const effMins = arriveActive() ? arriveByMins : planMins();
   q.set('m', arriveActive() ? 'arrive' : 'depart');
   q.set('t', _fmtSched(effMins));
   const leg = l => [l.path.displayRouteCode, l.path.direction, l.board.stopId, l.alight.stopId].join('|');
@@ -1008,14 +1032,6 @@ function initSettingsScreen() {
 
   // Theme active button
   applyTheme(SETTINGS.theme || 'dark');
-
-  // Offline map: show actual tile count and rough size estimate
-  const hint = document.getElementById('mapCacheHint');
-  if (hint) {
-    const count = _tilesForBounds().length;
-    const sizeMB = Math.max(1, Math.round(count * 12 / 1024));  // ~12 KB / tile average
-    hint.textContent = t('offlineHintSize', { count, size: sizeMB });
-  }
 }
 
 function resetWalkRadius() {
@@ -1054,71 +1070,6 @@ function clearRecentsData() {
 function resetOnboarding() {
   localStorage.removeItem('onboarded_v2');
   alert(t('onboardingReset'));
-}
-
-// ── Offline map tile pre-cache ─────────────────────────────────────────────
-// Compute all OSM tiles covering MAP_BOUNDS at every allowed zoom, fetch them
-// (routed through the SW → cached). Cap concurrency so we don't hammer OSM.
-function _lng2tile(lng, z) { return Math.floor((lng + 180) / 360 * Math.pow(2, z)); }
-function _lat2tile(lat, z) {
-  const r = lat * Math.PI / 180;
-  return Math.floor((1 - Math.log(Math.tan(r) + 1/Math.cos(r)) / Math.PI) / 2 * Math.pow(2, z));
-}
-function _tilesForBounds() {
-  // Match Leaflet's _getSubdomain formula: subdomains[abs(x+y) % len]
-  // so every URL we pre-cache here is exactly the one Leaflet will request.
-  const urls = [];
-  const [[sLat, wLng], [nLat, eLng]] = MAP_BOUNDS;
-  const subs = ['a','b','c'];
-  for (let z = MAP_MIN_ZOOM; z <= MAP_NATIVE_MAX_ZOOM; z++) {
-    const x0 = _lng2tile(wLng, z), x1 = _lng2tile(eLng, z);
-    const y0 = _lat2tile(nLat, z), y1 = _lat2tile(sLat, z);
-    for (let x = Math.min(x0,x1); x <= Math.max(x0,x1); x++) {
-      for (let y = Math.min(y0,y1); y <= Math.max(y0,y1); y++) {
-        const sub = subs[Math.abs(x + y) % subs.length];
-        urls.push(`https://${sub}.tile.openstreetmap.org/${z}/${x}/${y}.png`);
-      }
-    }
-  }
-  return urls;
-}
-let _tileDownloadAbort = null;
-async function downloadOfflineMap() {
-  const urls = _tilesForBounds();
-  const total = urls.length;
-  const btn = document.getElementById('mapCacheBtn');
-  const status = document.getElementById('mapCacheStatus');
-  if (!btn || !status) return;
-  if (_tileDownloadAbort) { _tileDownloadAbort.abort(); _tileDownloadAbort = null; btn.textContent = t('setOfflineBtn'); status.textContent = t('cancelled'); return; }
-  _tileDownloadAbort = new AbortController();
-  const signal = _tileDownloadAbort.signal;
-  btn.textContent = t('cancelBtn');
-  // Pull the POI index into the SW's data cache while we're here. Someone who
-  // primes the map for offline use expects to be able to SEARCH it offline too,
-  // and the index is otherwise only fetched on the first search — which they
-  // may well make with no network.
-  _loadPlaceIndex();
-  let done = 0, failed = 0;
-  const update = () => { status.textContent = done + ' / ' + total + (failed ? ' (' + failed + ' ' + t('tileErrors') + ')' : ''); };
-  update();
-  let idx = 0;
-  async function worker() {
-    while (idx < urls.length && !signal.aborted) {
-      const u = urls[idx++];
-      try {
-        const r = await fetch(u, { signal });
-        if (!r.ok) failed++;
-      } catch { if (!signal.aborted) failed++; }
-      done++;
-      update();
-    }
-  }
-  await Promise.all(Array.from({length: 4}, worker));
-  _tileDownloadAbort = null;
-  btn.textContent = t('setOfflineBtn');
-  if (signal.aborted) return;
-  status.textContent = t('offlineDone', { ok: (done - failed), total });
-  try { localStorage.setItem('bm_map_cached_v1', String(Date.now())); } catch {}
 }
 
 function renderBookmarksBar() {
@@ -1754,6 +1705,7 @@ async function fetchWalkingRoute(a, b) {
     return res;
   })();
   _walkRouteCache.set(k, p);
+  p.catch(() => null).then(res => { if (!res) _walkRouteCache.delete(k); });   // a failure is asked again
   return p;
 }
 
@@ -1784,7 +1736,7 @@ function _polylineMidpoint(coords) {
 
 function _walkLabelMarker(latlng, durationSec, distanceM) {
   const mins = Math.max(1, Math.round(durationSec / 60));
-  const text = mins + ' dk · ' + fmtDist(Math.round(distanceM));
+  const text = mins + ' ' + t('min') + ' · ' + fmtDist(Math.round(distanceM));
   return L.marker(latlng, {
     icon: L.divIcon({
       className: '',
@@ -1827,9 +1779,10 @@ async function initPlanner() {
   // Leaflet only re-measures on window resize; the panel above the map grows and
   // shrinks on its own (focus mode, results), so watch the map box itself.
   if (window.ResizeObserver) new ResizeObserver(() => window._map.invalidateSize()).observe(document.getElementById('map'));
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
-    attribution:'© OpenStreetMap · Yerler: © Overture Maps', minZoom: MAP_MIN_ZOOM,
-    maxZoom: MAP_MAX_ZOOM, maxNativeZoom: MAP_NATIVE_MAX_ZOOM,
+  // crossOrigin: a CORS response is one the service worker can check and cache.
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
+    attribution:'<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> · '+t('msPlaces')+': © Overture Maps', minZoom: MAP_MIN_ZOOM,
+    maxZoom: MAP_MAX_ZOOM, maxNativeZoom: MAP_NATIVE_MAX_ZOOM, crossOrigin: '',
   }).addTo(window._map);
   window._map.on('click',e=>{
     if(!allStops.size)return;
@@ -1864,6 +1817,12 @@ async function initPlanner() {
   // as the map exists. No toggle; it quietly tracks them as they walk to a stop.
   startLiveLocation();
 
+  await loadPlannerStops();
+}
+
+let stopsLoadFailed = false;   // retried by retryFailedLoads
+async function loadPlannerStops() {
+  stopsLoadFailed = false;
   // ── Load stops.json (pre-built by GitHub Actions) ────────────────────────────
   try {
     const r = await fetch('./data/stops.json');
@@ -1883,6 +1842,7 @@ async function initPlanner() {
     }
   } catch (e) {
     setHint(t('stopDataFailed',{err:e.message}), true);
+    stopsLoadFailed = true;
     return;
   }
   // Recorded segment times sharpen ETAs on the routes they were validated on.
@@ -1899,7 +1859,7 @@ async function initPlanner() {
   const _stopRadius = z => Math.max(5, z - 9); // grows with zoom: z13=5, z14=6, z16=8...
   for(const s of allStops.values()) {
     const c = L.circleMarker([s.lat,s.lng],{radius:_stopRadius(13),color:'#4a7dc0',fillColor:'#4a7dc0',fillOpacity:.8,weight:1,bubblingMouseEvents:false})
-      .bindTooltip(s.stopName,{direction:'top',offset:[0,-4]})
+      .bindTooltip(esc(s.stopName),{direction:'top',offset:[0,-4]})
       // A stop tap shows that stop (name, approaching buses) in every mode; its
       // panel's "Buraya git" / "Buradan" pick it. Empty-map taps still pick points.
       .on('click', () => {
@@ -1935,6 +1895,7 @@ async function initPlanner() {
   // must not reset them to the "pick a start point" step.
   if (mode !== 'stops') setMode(mode);
   renderBookmarksBar();
+  if (document.getElementById('scr-stops')?.classList.contains('active')) renderStopsList();
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(pos => {
       // Auto-fill only an EMPTY origin. The callback resolves async, after
@@ -1957,9 +1918,6 @@ function resetPlanner() {
   _msReset();
   // If user is in stops-browser mode, X just exits stops without clearing the plan
   if (mode === 'stops') {
-    if (stopRefreshTimer) { clearInterval(stopRefreshTimer); stopRefreshTimer = null; }
-    openStopId = null;
-    clearSingleStopMarker();
     document.getElementById('stopPanel').innerHTML = '';
     setMode(originStop && !destStop ? 'dest' : 'origin');
     return;
@@ -1991,7 +1949,7 @@ function resetPlanner() {
 }
 
 function setPlanOffset(mins) {
-  planOffset = mins;
+  planRel = mins; planAt = null;
   planMode = 'depart'; arriveByMins = null; _syncPlanModeButtons(); // presets are departure-only
   // [data-offset] is what MAKES a button a preset — container-based selection
   // would sweep the Kalkış/Varış mode buttons the moment markup gets rearranged.
@@ -2003,7 +1961,7 @@ function setPlanOffset(mins) {
   document.getElementById('custom-time-row').style.display = 'none';
   // Update clock button label
   setClockLabel(mins === 30 ? t('tPlus30') : mins === 60 ? t('tPlus1h') : mins > 0 ? '+' + mins + ' ' + t('min') : null);
-  const label = mins === 0 ? '' : (mins < 60 ? mins + ' dk sonra' : (mins/60) + ' sa sonra');
+  const label = mins === 0 ? '' : (mins < 60 ? t('inMinutes', { n: mins }) : t('inHours', { n: mins / 60 }));
   setHint(label ? t('planningFor',{label}) : (originStop && destStop ? t('hintRouteRefresh') : t('hintClickStart')));
   if (originStop && destStop) findRoutes();
 }
@@ -2116,8 +2074,7 @@ function openCustomTime() {
   const inp = document.getElementById('custom-time-input');
   // Pre-fill with current time
   if (!inp.value) {
-    const now = new Date();
-    inp.value = now.getHours().toString().padStart(2,'0') + ':' + now.getMinutes().toString().padStart(2,'0');
+    inp.value = _fmtSched(cityNowMins());
   }
   inp.focus();
   inp.showPicker?.();
@@ -2132,9 +2089,9 @@ function applyCustomTime() {
   document.getElementById('btn-custom-time').classList.add('active');
   if (planMode === 'arrive') {
     // The typed time is an ARRIVAL deadline within the current service day;
-    // planning still starts from "now" (planOffset stays 0).
+    // planning still starts from "now" (no departure offset).
     arriveByMins = _schedFrame(h * 60 + m);
-    planOffset = 0;
+    planRel = 0; planAt = null;
     setClockLabel(t('tArrive') + ' ' + val);
     const past = arriveByMins <= _schedNow();  // deadline already behind us (same service day)
     setHint(past ? t('arriveTimePast') : t('arriveByLabel', { time: val }), past);
@@ -2142,22 +2099,33 @@ function applyCustomTime() {
     return;
   }
   arriveByMins = null;
-  const targetMins = h * 60 + m;
-  const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
-  let offset = targetMins - nowMins;
-  if (offset < 0) offset += 1440; // next day
-  planOffset = offset;
+  setPlanClock(h * 60 + m);
   // Update clock button label
-  setClockLabel(offset === 0 ? null : val);
-  const hint = offset === 0 ? '' : t('planningFor',{label:val});
+  const ahead = planOffset() > 0;
+  setClockLabel(ahead ? planClockLabel() : null);
+  const hint = ahead ? t('planningFor',{label:planClockLabel()}) : '';
   setHint(hint || (originStop && destStop ? t('hintRouteRefresh') : t('hintClickStart')));
   if (originStop && destStop) findRoutes();
 }
+
+// Every minute: "tomorrow" on the button goes at midnight, and once the chosen
+// departure time has come the plan is for now again.
+function planClockTick() {
+  if (planAt == null) return;
+  if (planOffset() > 0) { setClockLabel(planClockLabel()); return; }
+  planRel = 0; planAt = null;
+  setClockLabel(null);
+  document.querySelectorAll('.plan-time-btn[data-offset]').forEach(b => b.classList.toggle('active', b.dataset.offset === '0'));
+  document.getElementById('btn-custom-time').classList.remove('active');
+}
+setInterval(planClockTick, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) planClockTick(); });
 
 function setMode(m){
   mode=m;
   ['Origin','Dest'].forEach(n=>document.getElementById('btn'+n).classList.toggle('active',m===n.toLowerCase()));
   const isStop=m==='stops';
+  if(!isStop)leaveStopView();
   document.getElementById('results').style.display=isStop?'none':'';
   document.getElementById('stopPanel').style.display=isStop?'':'none';
   // Viewing a stop (like tracking a bus) hides the trip fields and toolbar;
@@ -2333,14 +2301,13 @@ async function findRoutes(){
   const [trips, drive] = await Promise.all([
     planTrips({ lat: originClick.lat, lng: originClick.lng }, { lat: destClick.lat, lng: destClick.lng }, {
       pathCache: getPathCache(),
-      dayData: getActiveRoutes(),
       settings: SETTINGS,
-      nowMins: _schedFrame(new Date().getHours()*60 + new Date().getMinutes() + planOffset),
+      nowMins: planMins(),                    // also picks the day's timetable
       arriveByMins: arriveActive() ? arriveByMins : null,
       walkCache: { get: _walkDistGet, set: _walkDistSet },
       isCancelled: () => gen !== _findGen,    // same generation semantics as before
       live: !planningAhead(),                 // live positions only describe "now"
-    }),
+    }).catch(e => { console.error(e); return { list: [], failed: true }; }),
     fetchDrivingRoute({ lat: originClick.lat, lng: originClick.lng }, { lat: destClick.lat, lng: destClick.lng }),
   ]);
   if (gen !== _findGen) return;
@@ -2350,15 +2317,16 @@ async function findRoutes(){
   // `{list: []}` = genuinely no connection → render the empty state planTrips
   // used to paint itself.
   if (!trips) { _appendTaxiCard(); return; }
+  const when = planTomorrow() ? t('planningFor', { label: planClockLabel() }) + ' ' : '';
   if (!trips.list.length) {
     currentMatches = []; tripMatch = null; selectedMatch = null;
     clearDrawn();
     // Arrive-by empty states: a deadline already behind us gets its own message
     // (same-day-only is a design limit, not "no route exists").
-    const noTripMsg = !arriveActive() ? null
+    const noTripMsg = trips.failed ? t('planFailed') : !arriveActive() ? null
       : (arriveByMins <= _schedNow() ? t('arriveTimePast') : t('noTripInTime'));
     // One message: the warning line says it; the results area only keeps the taxi card.
-    setHint(noTripMsg || t('noConnectionLong'), true);
+    setHint(when + (noTripMsg || t('noConnectionLong')), true);
     document.getElementById('results').innerHTML = '';
     hidePanelHandle();
     _appendTaxiCard(); return;
@@ -2368,7 +2336,7 @@ async function findRoutes(){
   hidePlannerGuide();
   const hasMulti = trips.list.some(m => m.isMultiLeg);
   const base = hasMulti ? t('foundNMulti',{n:trips.list.length}) : t('foundN',{n:trips.list.length});
-  setHint(trips.relaxed ? base + ' ' + t('walksTooLong') : base, trips.relaxed);
+  setHint(when + (trips.relaxed ? base + ' ' + t('walksTooLong') : base), trips.relaxed);
   renderPlannerResults(trips.list); selectPlannerMatch(trips.list[0]);
   expandPanel(trips.list.length);
   _startPlannerTimer();
@@ -2426,7 +2394,7 @@ function renderPlannerResults(matches){
     } else {
       const hex=(m.route.routeColor||'aaaaaa').replace('#','').padStart(6,'0');
       // Live buses still heading to your board stop, soonest first.
-      const st = m.path.busStopList || [], bIdx = st.findIndex(s => s.stopId === m.board.stopId);
+      const st = m.path.busStopList || [], bIdx = m.boardIdx;
       const busChips = (bIdx >= 0 && !planningAhead() ? liveApproaching(st, m.buses || [], bIdx) : []).slice(0,3)
         .map(b=>'<span class="bus-chip">'+ic('bus')+esc(b.busLabel||t('activeShort'))+' · ~'+Math.max(1,Math.round(b.minsAway))+' '+t('min')+'</span>').join('');
       c.innerHTML =
@@ -2480,7 +2448,7 @@ function showTaxiRoute() {
   const line = L.polyline(currentTaxi.coords, { color: '#eab308', weight: 5, opacity: .9 }).addTo(window._map);
   drawnLayers.push(line);
   const mid = _polylineMidpoint(currentTaxi.coords);
-  if (mid) drawnLayers.push(L.marker(mid, { icon: L.divIcon({ className: '', html: '<span class="walk-label">'+ic('car')+currentTaxi.km.toFixed(1)+' km · ~'+currentTaxi.min+' dk · ≈'+currentTaxi.tl+' ₺</span>', iconSize: null }), interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(window._map));
+  if (mid) drawnLayers.push(L.marker(mid, { icon: L.divIcon({ className: '', html: '<span class="walk-label">'+ic('car')+currentTaxi.km.toFixed(1)+' km · ~'+currentTaxi.min+' '+t('min')+' · ≈'+currentTaxi.tl+' ₺</span>', iconSize: null }), interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(window._map));
   window._map.fitBounds(line.getBounds(), { padding: [45, 45] });
 }
 
@@ -2561,16 +2529,12 @@ function selectPlannerMatch(m, fitMap = true){
 
   // Only show stops between board and alight (inclusive); skip the rest
   const allStopsOnRoute = m.path.busStopList || [];
-  const boardIdx  = allStopsOnRoute.findIndex(s => s.stopId === m.board.stopId);
-  const alightIdx = allStopsOnRoute.findIndex(s => s.stopId === m.alight.stopId);
-  const tripStops = (boardIdx >= 0 && alightIdx >= 0)
-    ? allStopsOnRoute.slice(boardIdx, alightIdx + 1)
-    : allStopsOnRoute;
+  const tripStops = allStopsOnRoute.slice(m.boardIdx, m.alightIdx + 1);
 
-  for(const s of tripStops){
-    const isB=s.stopId===m.board.stopId, isA=s.stopId===m.alight.stopId;
+  for(const [k,s] of tripStops.entries()){
+    const isB=k===0, isA=k===tripStops.length-1;
     drawnLayers.push(L.marker([parseFloat(s.lat),parseFloat(s.lng)],{icon:mkStopIcon(isB?'#2563eb':isA?'#16a34a':'#'+ROUTE_COLOR,isB||isA?14:9),zIndexOffset:isB||isA?500:200})
-      .bindTooltip((isB?'<span class="tt-board">'+ic('bus')+'</span>':isA?'<span class="tt-alight">'+ic('flag')+'</span>':'')+s.stopName,{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
+      .bindTooltip((isB?'<span class="tt-board">'+ic('bus')+'</span>':isA?'<span class="tt-alight">'+ic('flag')+'</span>':'')+esc(s.stopName),{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
       .on('click', () => openStopOnMap(s.stopId))
       .addTo(window._map));
   }
@@ -2610,30 +2574,27 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
   }
 
   // Per-leg stop markers between board and alight (transfer point gets the 🔁)
-  function drawLegStops(path, board, alight, legColorHex, boardIsTransfer) {
-    const stops = path.busStopList || [];
-    const bIdx = stops.findIndex(s => s.stopId === board.stopId);
-    const aIdx = stops.findIndex(s => s.stopId === alight.stopId);
-    const trip = (bIdx >= 0 && aIdx >= 0) ? stops.slice(bIdx, aIdx + 1) : stops;
-    for (const s of trip) {
-      const isB = s.stopId === board.stopId, isA = s.stopId === alight.stopId;
+  function drawLegStops(leg, legColorHex, boardIsTransfer) {
+    const trip = (leg.path.busStopList || []).slice(leg.boardIdx, leg.alightIdx + 1);
+    for (const [k, s] of trip.entries()) {
+      const isB = k === 0, isA = k === trip.length - 1;
       const color  = isB ? (boardIsTransfer ? '#f59e0b' : '#2563eb')
-                  : isA ? (alight === m.leg2.alight ? '#16a34a' : '#f59e0b')
+                  : isA ? (leg === m.leg2 ? '#16a34a' : '#f59e0b')
                   : '#'+legColorHex;
       const xferTip = '<span class="tt-xfer">' + ic('transfer') + '</span>';
       const prefix = isB ? (boardIsTransfer ? xferTip : '<span class="tt-board">' + ic('bus') + '</span>')
-                  : isA ? (alight === m.leg2.alight ? '<span class="tt-alight">' + ic('flag') + '</span>' : xferTip)
+                  : isA ? (leg === m.leg2 ? '<span class="tt-alight">' + ic('flag') + '</span>' : xferTip)
                   : '';
       drawnLayers.push(L.marker([parseFloat(s.lat), parseFloat(s.lng)], {
         icon: mkStopIcon(color, isB || isA ? 14 : 9),
         zIndexOffset: isB || isA ? 500 : 200,
-      }).bindTooltip(prefix + s.stopName, { permanent: isB || isA, direction: 'top', offset: [0, isB||isA ? -10 : -5] })
+      }).bindTooltip(prefix + esc(s.stopName), { permanent: isB || isA, direction: 'top', offset: [0, isB||isA ? -10 : -5] })
         .on('click', () => openStopOnMap(s.stopId))
         .addTo(window._map));
     }
   }
-  drawLegStops(m.leg1.path, m.leg1.board, m.leg1.alight, HEX_L1, false);
-  drawLegStops(m.leg2.path, m.leg2.board, m.leg2.alight, HEX_L2, m.leg2.transferWalkM === 0);
+  drawLegStops(m.leg1, HEX_L1, false);
+  drawLegStops(m.leg2, HEX_L2, m.leg2.transferWalkM === 0);
 
   // Live buses for both legs (the second call keeps the first's markers).
   drawBuses(m.leg1.buses || [], HEX_L1, m.leg1.path.displayRouteCode, m.leg1.path.busStopList);
@@ -2733,6 +2694,7 @@ let _trackGen      = 0;
 
 async function trackRoute(code, dir) {
   showScreen('planner');
+  leaveStopView();
   const results = document.getElementById('results');
   if (!getPathCache().length) {
     results.style.display = '';
@@ -2756,6 +2718,7 @@ async function trackRoute(code, dir) {
     results.innerHTML = '<div class="p-error">' + t('routeNotFound',{code:esc(code)}) + '</div>';
     return;
   }
+  const tracked = trackedPaths;   // replaced when the tracker closes or opens another line
   const want = dir == null ? -1 : trackedPaths.findIndex(pe => String(pe.path.direction) === String(dir));
   trackedPathIdx = want >= 0 ? want : 0;
   if (trackTimer) clearInterval(trackTimer);
@@ -2780,6 +2743,7 @@ async function trackRoute(code, dir) {
       if (i >= 0) await selectTrackPath(i);
     }
   }
+  if (trackedPaths !== tracked) return;
   trackTimer = setInterval(() => {
     if (!document.hidden && document.getElementById('scr-planner')?.classList.contains('active')) selectTrackPath(trackedPathIdx, true);
   }, LIVE_REFRESH_MS);
@@ -2843,7 +2807,7 @@ async function selectTrackPath(idx, refreshOnly = false, fresh = false) {
     for (const s of (pe.path.busStopList || [])) {
       drawnLayers.push(
         L.marker([parseFloat(s.lat), parseFloat(s.lng)], { icon: mkStopIcon('#'+hex, 9), zIndexOffset: 200 })
-          .bindTooltip(s.stopName, { direction: 'top', offset: [0, -5] })
+          .bindTooltip(esc(s.stopName), { direction: 'top', offset: [0, -5] })
           .on('click', () => openStopOnMap(s.stopId))
           .addTo(window._map));
     }
@@ -2943,8 +2907,12 @@ if ('serviceWorker' in navigator) {
       nw.addEventListener('statechange', () => { if (nw.state === 'installed' && navigator.serviceWorker.controller) promote(); });
     });
   }).catch(() => {});
-  let _reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (_reloaded) return; _reloaded = true; location.reload(); });
+  // The first worker taking control of a fresh page is no update: no reload.
+  let _controlled = !!navigator.serviceWorker.controller, _reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!_controlled) { _controlled = true; return; }
+    if (_reloaded) return; _reloaded = true; location.reload();
+  });
 }
 
 // ── Trip detail ───────────────────────────────────────────────────────────────
@@ -2982,23 +2950,22 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   if (m.isMultiLeg) { _showMultiLegTripDetail(m); return; }
 
   const stops   = m.path.busStopList || [];
-  const boardIdx  = stops.findIndex(s => s.stopId === m.board.stopId);
-  const alightIdx = stops.findIndex(s => s.stopId === m.alight.stopId);
-  const tripStops = (boardIdx >= 0 && alightIdx >= 0) ? stops.slice(boardIdx, alightIdx + 1) : [];
+  const { boardIdx, alightIdx } = m;
+  const tripStops = stops.slice(boardIdx, alightIdx + 1);
 
   // Time estimates
   const walkToMins   = Math.max(1, Math.round(m.walkB / SETTINGS.walkSpeedMpm));
   const walkFromMins = Math.max(1, Math.round(m.walkA / SETTINGS.walkSpeedMpm));
 
   // ── Schedule lookup ──────────────────────────────────────────────────────────
-  const nowMins    = _schedFrame(new Date().getHours()*60 + new Date().getMinutes() + planOffset);   // service-day frame, matches the trips' minutes
+  const nowMins    = planMins(), day = planDay();   // service-day frame, matches the trips' minutes
   // Trips that call at the board stop and stay on to the alight stop, in the
   // order they pass it (a trip starting down the line counts from there).
-  const trips = _tripsAt(m.path, m.board.stopId, m.alight.stopId);
+  const trips = _tripsAt(m, day);
 
   // For each trip, calculate when the bus reaches the boarding stop (recorded
   // segment times, else GTFS offsets, else flat per stop: _travelToStopMins).
-  const travelToBoard = _travelToStopMins(boardIdx >= 0 ? stops[boardIdx] : m.board, m._boardAt ?? nowMins + walkToMins);
+  const travelToBoard = _travelToStopMins(stops[boardIdx], m._boardAt ?? nowMins + walkToMins);
 
   // The first bus you can catch: one that reaches the stop after you do, as
   // the planner counts it. The wait runs from your arrival, not from now.
@@ -3008,16 +2975,14 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     const boardMins = trip.mins + travelToBoard;
     if (boardMins >= atStopMins) { nextDep = { time: trip.time, boardMins, trip }; break; }
   }
-  // All of today's buses already departed — wrap to first bus tomorrow
+  // All of the day's buses already departed — wrap to the next day's first bus
   if (!nextDep && trips.length) {
-    const trip = trips[0];
-    nextDep = { time: trip.time, boardMins: trip.mins + travelToBoard + 1440, trip, tomorrow: true };
+    const trip = _tripsAt(m, day + 1)[0];
+    if (trip) nextDep = { time: trip.time, boardMins: trip.mins + travelToBoard, trip, tomorrow: true };
   }
 
   const rideAt   = m._boardAt ?? nextDep?.boardMins ?? nowMins + walkToMins;
-  const rideMins = (boardIdx >= 0 && alightIdx >= 0)
-    ? Math.round(_rideMins(stops, boardIdx, alightIdx, rideAt))
-    : Math.round(m.sc * MINS_PER_STOP);
+  const rideMins = Math.round(_rideMins(stops, boardIdx, alightIdx, rideAt));
 
   // ── Live buses (only when planning for now) ──────────────────────────────────
   // A bus already at the board stop, ones on their way (soonest first) and ones
@@ -3025,11 +2990,9 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   // for the wait: one arriving up to REACH_GRACE_MIN before you still does.
   const liveNow   = !planningAhead() && Array.isArray(m.buses);
   const liveBuses = liveNow ? m.buses.filter(b => b.onRoute) : [];
-  const atStop    = boardIdx >= 0 ? liveBuses.filter(b => b.stopIdx === boardIdx && b.atStop) : [];
-  const approaching = boardIdx >= 0 ? liveApproaching(stops, liveBuses, boardIdx, nowMins) : [];
-  const onBoard   = (boardIdx >= 0 && alightIdx >= 0)
-    ? liveBuses.filter(b => b.stopIdx >= boardIdx && b.stopIdx < alightIdx && !(b.stopIdx === boardIdx && b.atStop))
-    : [];
+  const atStop    = liveBuses.filter(b => b.stopIdx === boardIdx && b.atStop);
+  const approaching = liveApproaching(stops, liveBuses, boardIdx, nowMins);
+  const onBoard   = liveBuses.filter(b => b.stopIdx >= boardIdx && b.stopIdx < alightIdx && !(b.stopIdx === boardIdx && b.atStop));
   const reachable = approaching.filter(b => b.minsAway >= walkToMins - REACH_GRACE_MIN);
   const atStopReachable = atStop.length > 0 && walkToMins <= REACH_GRACE_MIN;
   const liveWait  = atStopReachable ? 0 : reachable.length ? Math.max(0, Math.round(reachable[0].minsAway - walkToMins)) : Infinity;
@@ -3041,6 +3004,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   // the same predicate the result cards use — never on transient global mode.
   const arriveMode = m._leaveAt != null;
   let waitMins = 0, waitLabel = '', waitDetail = '', waitIsLive = false;
+  let chipsFrom = planMins() % 1440;   // the departure chips start at the planned time
   if (arriveMode) {
     waitMins   = 0;
     // Label with the caught trip's printed departure (what the schedule chips
@@ -3048,7 +3012,9 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     // travelToBoard, and trip.mins is a path-origin minute for a trip that
     // starts down the line.
     const caught = trips.find(trip => Math.abs(trip.mins + travelToBoard - m._boardAt) < 1e-6);
-    waitLabel  = t('waitDepart', { time: caught ? caught.time : _fmtSched(m._boardAt - travelToBoard) });
+    const caughtTime = caught ? caught.time : _fmtSched(m._boardAt - travelToBoard);
+    chipsFrom  = _clockMin(caughtTime);
+    waitLabel  = t('waitDepart', { time: caughtTime });
     waitDetail = t('leaveAtArriveAt', { leave: _fmtSched(m._leaveAt), arrive: _fmtSched(m._arriveAt) });
   } else if (atStopReachable) {
     waitMins   = 0;
@@ -3063,9 +3029,10 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     waitIsLive = true;
   } else if (nextDep) {
     waitMins   = Math.max(0, Math.round(nextDep.boardMins - atStopMins));
-    waitLabel  = nextDep.tomorrow ? t('waitDepartTomorrow',{time:nextDep.time}) : t('waitDepart',{time:nextDep.time});
+    const tomorrow = nextDep.tomorrow || planTomorrow();
+    waitLabel  = tomorrow ? t('waitDepartTomorrow',{time:nextDep.time}) : t('waitDepart',{time:nextDep.time});
     const arrClock = _fmtSched(nextDep.boardMins);
-    waitDetail = nextDep.tomorrow ? t('arrivesAtTomorrow',{time:arrClock}) : t('arrivesAt',{time:arrClock});
+    waitDetail = tomorrow ? t('arrivesAtTomorrow',{time:arrClock}) : t('arrivesAt',{time:arrClock});
   } else {
     waitMins   = 999;
     waitLabel  = t('schedUnknown');
@@ -3081,7 +3048,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   window._tripWalks = { walkBMins: walkToMins, walkAMins: walkFromMins, waitMins, rideMins };
 
   // ── Scheduled departure chips (next 5 departures that call here, wrap-aware) ──
-  const nextTimes = _nextTimes(trips.map(trip => trip.time), 5);
+  const nextTimes = _nextTimes(trips.map(trip => trip.time), 5, chipsFrom);
 
   // Badge
   const hex = (m.route.routeColor || 'aaaaaa').replace('#','').padStart(6,'0');
@@ -3206,8 +3173,8 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     html += '<div class="trip-section-title">'+t('routeStops')+'</div>';
     html += '<div class="tl"><div class="tl-line"></div>';
     tripStops.forEach((s, k) => {
-      const isBoard  = s.stopId === m.board.stopId;
-      const isAlight = s.stopId === m.alight.stopId;
+      const isBoard  = k === 0;
+      const isAlight = k === tripStops.length - 1;
       const hasBus   = busAtIdx.has(boardIdx + k);
       const dotCls   = isBoard ? 'board' : isAlight ? 'alight' : hasBus ? 'bus' : '';
       html += '<div class="tl-item">'
@@ -3235,8 +3202,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
 // One line naming the nearest live bus heading to a leg's board stop.
 function _legLiveLine(leg) {
   if (planningAhead() || !Array.isArray(leg.buses)) return '';
-  const st = leg.path.busStopList || [], i = st.findIndex(s => s.stopId === leg.board.stopId);
-  if (i < 0) return '';
+  const st = leg.path.busStopList || [], i = leg.boardIdx;
   const here = leg.buses.find(b => b.onRoute && b.stopIdx === i && b.atStop);
   if (here) return '<div class="journey-detail live-near">'+ic('bus')+' '+esc(here.busLabel||t('activeShort'))+' · '+t('busArrivedExcl')+'</div>';
   const a = liveApproaching(st, leg.buses, i)[0];
@@ -3440,8 +3406,8 @@ function guidedEnterStep() {
   guided._track = null;      // reset adaptive per-stop pace for the new step
   document.getElementById('guided-recenter')?.classList.remove('show');
   drawGuidedStep(step);      // clears the group, draws ONLY this segment
+  step._alerted = false;     // before the banner: it may already sound the alert
   guidedRenderBanner();
-  step._alerted = false;
   if (step.type === 'ARRIVED') { guidedAlert(); return; }
   if (step.type === 'WAIT' || step.type === 'RIDE') guidedTick();
   // Arm auto-advance only if we're NOT already inside this step's arrival zone,
@@ -3486,9 +3452,8 @@ async function guidedTick() {
       if (!guided.active || step !== guided.steps[guided.idx]) return;
       step.buses = buses || undefined;
       guidedDrawBuses(step);
-      const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-      if (step.type === 'WAIT' && buses && bi >= 0 && !step._busAlerted
-          && buses.some(b => b.onRoute && b.stopIdx === bi && b.atStop)) { step._busAlerted = true; guidedAlert(); }
+      if (step.type === 'WAIT' && buses && !step._busAlerted
+          && buses.some(b => b.onRoute && b.stopIdx === step.boardIdx && b.atStop)) { step._busAlerted = true; guidedAlert(); }
     } catch {} finally { guided.fetching = false; }
   }
   if (guided.active && step === guided.steps[guided.idx]) guidedRenderBanner();
@@ -3513,8 +3478,7 @@ function guidedDrawBuses(step) {
 // { mins, bus, here } or null (live off/unknown, or none catchable).
 function _gLiveWait(step) {
   if (!Array.isArray(step.buses)) return null;
-  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-  if (bi < 0) return null;
+  const bi = step.boardIdx;
   const here = step.buses.find(b => b.onRoute && b.stopIdx === bi && b.atStop);
   if (here) return { mins: 0, bus: here, here: true };
   const a = liveApproaching(step.stops, step.buses, bi)[0];
@@ -3581,18 +3545,13 @@ function drawGuidedStep(step) {
     add(L.marker(p, { icon: mkStopIcon('#2563eb', 15) }).bindTooltip(ic('stop') + esc(step.boardStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
     fit([p]);
   } else if (step.type === 'RIDE') {
-    const slice = routeSliceCoords(step.path.pointList || [], step.boardStop, step.alightStop);
+    const slice = routeSliceCoords(step.path, step.boardIdx, step.alightIdx);
     if (slice.length > 1) add(L.polyline(slice, { color: '#f59e0b', weight: 6, opacity: .95 }));
     const bp = C(step.boardStop), ap = C(step.alightStop);
     // Intermediate stops along the ride (board → alight), like the planner shows.
-    const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-    const ai = step.stops.findIndex(s => s.stopId === step.alightId);
-    if (bi >= 0 && ai > bi) {
-      for (let i = bi + 1; i < ai; i++) {
-        const s = step.stops[i];
-        add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f59e0b', weight: 2, fillColor: '#ffffff', fillOpacity: 1 })
-          .bindTooltip(esc(s.stopName), { direction: 'top' }));
-      }
+    for (const s of step.stops.slice(step.boardIdx + 1, step.alightIdx)) {
+      add(L.circleMarker([parseFloat(s.lat), parseFloat(s.lng)], { radius: 4, color: '#f59e0b', weight: 2, fillColor: '#ffffff', fillOpacity: 1 })
+        .bindTooltip(esc(s.stopName), { direction: 'top' }));
     }
     add(L.marker(bp, { icon: mkStopIcon('#2563eb', 13) }).bindTooltip(ic('bus') + esc(step.boardStop.stopName), { direction: 'top' }));
     add(L.marker(ap, { icon: mkStopIcon('#16a34a', 15) }).bindTooltip(ic('flag') + esc(step.alightStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
@@ -3603,12 +3562,11 @@ function drawGuidedStep(step) {
 }
 
 // The trips of a path's timetable that call at the board stop and stay on to
-// the alight stop, by path-origin minute (core schedTripsForPath).
-function _tripsAt(path, boardId, alightId) {
-  const stops = path.busStopList || [];
-  const bi = stops.findIndex(s => s.stopId === boardId), ai = stops.findIndex(s => s.stopId === alightId);
-  const trips = schedTripsForPath(findSchedEntry(getActiveRoutes(), path.displayRouteCode), path);
-  return bi < 0 ? trips : trips.filter(trip => trip.start <= bi && Math.max(bi, ai) <= trip.end);
+// the alight stop, by path-origin minute (core schedTripsForPath). `leg` is a
+// match, a transfer leg or a guided step; `day` counts service days from today.
+function _tripsAt({ path, boardIdx, alightIdx }, day = 0) {
+  return schedTripsForPath(findSchedEntry(routesForDayOffset(day), path.displayRouteCode), path, undefined, day)
+    .filter(trip => trip.start <= boardIdx && alightIdx <= trip.end);
 }
 
 // ── Live, adaptive ETA ──────────────────────────────────────────────────────
@@ -3616,16 +3574,16 @@ function _tripsAt(path, boardId, alightId) {
 // its alight stop, by path-origin minute. A trip's `mins` plus the travel time
 // to the board stop is when it calls there; `time` is its printed departure.
 function _gSchedTimes(step) {
-  return _tripsAt(step.path, step.boardId, step.alightId);
+  return _tripsAt(step);
 }
 // Minutes to wait for the next scheduled bus at the board stop, given you're
 // there at fromMin (clock minutes). Wraps to tomorrow if all buses have gone.
 function _gSchedWait(step, fromMin) {
   const trips = _gSchedTimes(step);
   if (!trips.length) return { mins: 20, time: null };
-  const travel = _travelToStopMins(step.stops.find(s => s.stopId === step.boardId) || step.boardStop, fromMin);
-  for (const trip of trips) { const bm = trip.mins + travel; if (bm >= fromMin) return { mins: bm - fromMin, time: trip.time }; }
-  return { mins: trips[0].mins + travel + 1440 - fromMin, time: trips[0].time };
+  const travel = _travelToStopMins(step.boardStop, fromMin);
+  for (const trip of [...trips, ..._tripsAt(step, 1)]) { const bm = trip.mins + travel; if (bm >= fromMin) return { mins: bm - fromMin, time: trip.time }; }
+  return { mins: 20, time: null };
 }
 // Adaptive pace: observed minutes-per-stop (EWMA) plus any "overage" if we've
 // been stuck on the current stop longer than expected (bus late / slow leg).
@@ -3647,9 +3605,8 @@ function _gPace(curIdx, base = MINS_PER_STOP) {
 // are at or last passed (`cur`), how far on to the next (`frac`), and the
 // live bus they are on (`mine`, null = not known).
 function _gRideIdx(step) {
-  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-  const ai = step.stops.findIndex(s => s.stopId === step.alightId);
-  const pos = lastUserPos && bi >= 0 && ai >= bi ? ridePosition(step.path, lastUserPos, bi, ai) : null;
+  const bi = step.boardIdx, ai = step.alightIdx;
+  const pos = lastUserPos ? ridePosition(step.path, lastUserPos, bi, ai) : null;
   const mine = pos?.onRoute ? rideBus(step.buses, pos.along, step._myBusId) : null;
   if (mine) step._myBusId = mine.id;
   return { bi, ai, cur: pos ? pos.idx : bi, frac: pos ? pos.frac : 0, atStop: !!pos?.atStop, mine };
@@ -3691,8 +3648,8 @@ function guidedEtaHtml() {
 // WAIT detail: live buses heading here, then the scheduled departures.
 function guidedWaitDetail(step) {
   let html = '';
-  const bi = step.stops.findIndex(s => s.stopId === step.boardId);
-  if (Array.isArray(step.buses) && bi >= 0) {
+  const bi = step.boardIdx;
+  if (Array.isArray(step.buses)) {
     const here = step.buses.filter(b => b.onRoute && b.stopIdx === bi && b.atStop);
     const appr = liveApproaching(step.stops, step.buses, bi).slice(0, 4);
     if (here.length || appr.length) {
@@ -3747,7 +3704,7 @@ function guidedWaitText(step) {
   if (lv && lv.here) return t('navBusHere');
   if (lv) return t('navBusApproaching', { n: lv.bus.stopsAway }) + ' · ~' + Math.max(1, Math.round(lv.mins)) + ' ' + t('min');
   const now = _schedNow();   // service-day frame, matches the trips' minutes
-  const travel = _travelToStopMins(step.stops.find(s => s.stopId === step.boardId) || step.boardStop, now);
+  const travel = _travelToStopMins(step.boardStop, now);
   for (const trip of _gSchedTimes(step)) {
     const bm = trip.mins + travel;
     if (bm >= now) return t('navNextDep', { time: trip.time, mins: Math.max(0, Math.round(bm - now)) });
@@ -3771,10 +3728,14 @@ function guidedRenderBanner() {
     icon = 'walk'; primary = step.toStop ? t('navWalkTo', { stop: esc(step.toStop.stopName) }) : t('navWalkToDest');
     secondary = t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
   } else if (step.type === 'TRANSFER') {
-    icon = 'transfer'; primary = step.sameStop ? t('navTransferSame', { stop: esc(step.toStop.stopName) }) : t('navTransferWalk', { stop: esc(step.toStop.stopName) });
-    secondary = step.sameStop ? t('navTransferSameSub') : t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
+    icon = 'transfer'; primary = t('navTransferWalk', { stop: esc(step.toStop.stopName) });
+    secondary = t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
   } else if (step.type === 'WAIT') {
-    icon = 'hourglass'; primary = t('navWaitAt', { stop: esc(step.boardStop.stopName) }); secondary = guidedWaitText(step); actionLabel = t('navIBoarded');
+    // A change of buses at the same stop (or across the road) is part of the wait.
+    const tr = step.transfer;
+    icon = tr ? 'transfer' : 'hourglass';
+    primary = t(!tr ? 'navWaitAt' : tr.sameStop ? 'navTransferSame' : 'navTransferWalk', { stop: esc(step.boardStop.stopName) });
+    secondary = guidedWaitText(step); actionLabel = t('navIBoarded');
   } else if (step.type === 'RIDE') {
     icon = 'bus'; primary = t('navRideTo', { stop: esc(step.alightStop.stopName) }); secondary = guidedRideText(step); actionLabel = t('navIGotOff');
   } else if (step.type === 'ARRIVED') {
@@ -3813,7 +3774,7 @@ async function guidedWakeLock() {
   try { if (navigator.wakeLock) guided.wakeLock = await navigator.wakeLock.request('screen'); } catch {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (guided.active && document.visibilityState === 'visible' && !guided.wakeLock) guidedWakeLock();
+  if (guided.active && document.visibilityState === 'visible' && (!guided.wakeLock || guided.wakeLock.released)) guidedWakeLock();
 });
 // Back in the app: live positions refresh now, not at the next 15 s tick.
 document.addEventListener('visibilitychange', () => {
@@ -3838,23 +3799,32 @@ let _singleStopMarker = null;
 function clearSingleStopMarker() {
   if (_singleStopMarker && window._map) { window._map.removeLayer(_singleStopMarker); _singleStopMarker = null; }
 }
+// The open stop is refreshed only while it is on screen.
+function startStopRefresh() {
+  stopRefreshTimer = setInterval(() => {
+    if (openStopId && !document.hidden && document.getElementById('scr-planner')?.classList.contains('active')) openStop(openStopId, true);
+  }, 15000);
+}
+function leaveStopView() {
+  if (stopRefreshTimer) { clearInterval(stopRefreshTimer); stopRefreshTimer = null; }
+  openStopId = null;
+  clearSingleStopMarker();
+}
 function showSingleStopOnMap(stopId) {
   const s = allStops.get(stopId); if (!s) return;
-  if (stopRefreshTimer) clearInterval(stopRefreshTimer);
-  openStopId = null;
+  leaveStopView();
   setMode('stops');
   window._map.setView([s.lat, s.lng], Math.max(window._map.getZoom(), 17));
   renderNearbyList([{ ...s, meters: 0 }]);
   openStop(stopId);   // places the labelled marker
-  stopRefreshTimer = setInterval(() => { if (openStopId) openStop(openStopId, true); }, 15000);
+  startStopRefresh();
 }
 function showNearbyStops(lat,lng){
-  clearSingleStopMarker();
-  if(stopRefreshTimer)clearInterval(stopRefreshTimer);openStopId=null;
+  leaveStopView();
   const nearby=[...allStops.values()].map(s=>({...s,meters:Math.round(haversine(lat,lng,s.lat,s.lng))})).sort((a,b)=>a.meters-b.meters).slice(0,5);
   setHint(t('nearbyCount',{name:(nearby[0]?.stopName||'?'),n:nearby.length}));
   renderNearbyList(nearby);if(nearby[0])openStop(nearby[0].stopId);
-  stopRefreshTimer=setInterval(()=>{if(openStopId)openStop(openStopId,true);},15000);
+  startStopRefresh();
 }
 function renderNearbyList(stops){
   const panel=document.getElementById('stopPanel');
@@ -3864,7 +3834,7 @@ function renderNearbyList(stops){
     const routes=stopToRoutes.get(s.stopId)||[];
     const rn=[...new Set(routes.map(r=>r.routeCode))].join(', ')||'—';
     const div=document.createElement('div');div.className='nearby-stop';div.dataset.stopId=s.stopId;
-    div.innerHTML='<div class="ns-header"><span class="ns-dist">'+s.meters+'m</span><div><div class="ns-name">'+esc(s.stopName)+' <span class="ns-id">#'+s.stopId+'</span></div><div class="ns-tags">'+rn+'</div></div></div>'
+    div.innerHTML='<div class="ns-header"><span class="ns-dist">'+s.meters+'m</span><div><div class="ns-name">'+esc(s.stopName)+' <span class="ns-id">#'+s.stopId+'</span></div><div class="ns-tags">'+esc(rn)+'</div></div></div>'
       +'<div class="ns-body" id="sb-'+s.stopId+'">'
       +  '<div class="ns-actions">'
       +    '<button class="ns-view-btn ns-go-btn" onclick="event.stopPropagation();useStopAs(\''+s.stopId+'\',\'dest\')">'+ic('flag','sm')+t('goToStop')+'</button>'
@@ -3886,7 +3856,7 @@ function openStop(stopId,silent){
   if(s){
     clearSingleStopMarker();
     _singleStopMarker=L.marker([s.lat,s.lng],{icon:mkStopIcon('#f59e0b',14),zIndexOffset:1500})
-      .bindTooltip(s.stopName,{permanent:true,direction:'top',offset:[0,-10]})
+      .bindTooltip(esc(s.stopName),{permanent:true,direction:'top',offset:[0,-10]})
       .addTo(window._map);
   }
   if(!silent){const b=document.querySelector('#sb-'+stopId+' .ns-buses');if(b)b.innerHTML='<span class="loading-spin"></span>'+t('loadingShort');}
@@ -4111,8 +4081,7 @@ function _loadPlaceIndex() {
       // retries. Latching [] here would be permanent — [] is truthy, so every
       // later call short-circuits and all 6,400 POIs plus every deny rule stay
       // unavailable for the rest of the session, including after the network
-      // returns, and including when downloadOfflineMap() warms the index over a
-      // flaky connection before the user has searched even once.
+      // returns.
       _placeIndexLoad = null;
       return [];
     });
@@ -4483,7 +4452,7 @@ document.addEventListener('click', e => {
 // which also forbids passing a bare identifier as a handler argument.
 Object.assign(window, {
 applyAppUpdate, applyCustomTime, clearBookmarksData, clearRecentsData, closeStopDetail,
-  closeTrackPanel, closeTripDetail, deleteBookmark, dismissOnboarding, downloadOfflineMap,
+  closeTrackPanel, closeTripDetail, deleteBookmark, dismissOnboarding,
   endGuidedTrip, guidedAdvance, guidedBack, guidedRecenter, openCustomTime, openStopDetail,
   removeRecentDest, renderStopsList, requestNearbyOnce, resetOnboarding, resetPlanner,
   resetWalkRadius, resetWalkSpeed, saveLocationBookmark, selectTrackPath, setLang, setMode, setPlanMode, setPlanOffset,

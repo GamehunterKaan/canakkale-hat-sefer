@@ -40,7 +40,8 @@ const context = vm.createContext({
   _walkMatrix() {},
   buildTripFromSpec(_spec, opts) {
     rebuilt++;
-    assert.equal(opts.dayData, schedule.routes);
+    assert.ok(schedule, 'not rebuilt before the timetable is there');
+    assert.equal(opts.dayData, undefined, 'core.js picks the timetable of the day nowMins falls on');
     assert.equal(opts.arriveByMins, 8 * 60 + 55, 'link keeps its arrival deadline');
     assert.equal(opts.nowMins, 4 * 60, 'expired link rebuilds from service-day start');
     return { trip: true };
@@ -48,7 +49,7 @@ const context = vm.createContext({
   setHint() {}, hidePlannerGuide() {}, renderPlannerResults() {}, expandPanel() {},
   showTripDetail(m) { assert.equal(m.trip, true); openedMatch = m; opened++; },
   SETTINGS: {}, t: key => key,
-  planMode: 'depart', arriveByMins: null, planOffset: 0,
+  planMode: 'depart', arriveByMins: null, planRel: 0, planAt: null, planTomorrow: () => false,
   originClick: null, destClick: null, currentMatches: [],
   _suppressAutoPlan: false,
   arriveActive: () => context.planMode === 'arrive' && context.arriveByMins != null,

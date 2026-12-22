@@ -800,5 +800,39 @@ console.log('\n── loop routes ──\n');
     JSON.stringify(t && [t.leg1.boardIdx, t.leg1.alightIdx, t.leg2.boardIdx, t.leg2.alightIdx]) === '[2,3,0,2]', JSON.stringify(t && [t.leg1.boardIdx, t.leg1.alightIdx, t.leg2.boardIdx, t.leg2.alightIdx]));
 }
 
+// ── A transfer's ETA when live moves leg 1 ───────────────────────────────────
+// TA: p0 → p1 → p2 → BOARD → X; TB: X → q → DEST; TC: BOARD → DEST. 10 min per stop (TC: 20).
+console.log('\n── live leg 1, timetabled leg 2 ──\n');
+{
+  const mk = (code, rows, min = 10) => ({ displayRouteCode: code, direction: '0', busStopList: rows.map(([stopId, lat], i) => ({ stopId, stopName: 'S' + stopId,
+    seq: String(i + 1), lat: String(lat), lng: '26.40', arrival_offset: String(i * min * 60), departure_offset: String(i * min * 60) })) });
+  const TA = mk('TA', [['p0', 40.10], ['p1', 40.11], ['p2', 40.12], ['B', 40.13], ['X', 40.14]]);
+  const TB = mk('TB', [['X', 40.14], ['q', 40.15], ['D', 40.16]]), TC = mk('TC', [['B', 40.13], ['D', 40.16]], 20);
+  const block = (name, times, trips) => ({ name, dir0: { label: '', times, trips } });
+  const at = s => ({ lat: +s.lat, lng: +s.lng });
+  // 10:05 at BOARD. TA's 09:45 calls there at 10:15 and at X at 10:25.
+  const plan = (bus, tb, { ta = block('TA', ['09:45']), tc = [] } = {}) => core.planTrips(at(TA.busStopList[3]), at(TB.busStopList[2]), {
+    pathCache: [TA, TB, TC].map(path => ({ path, route: {} })), dayData: { TA: ta, TB: block('TB', tb), ...(tc.length && { TC: block('TC', tc) }) },
+    nowMins: 10 * 60 + 5, settings: { walkRadius: 300, walkSpeedMpm: 75 }, walkMatrix: async () => null,
+    live: !!bus, fetchLive: async paths => paths.map(p => (p === TA ? [{ id: 'L', onRoute: true, atStop: false, atTerminal: false, frac: 0, ...bus }] : [])) });
+  const show = r => JSON.stringify(r.list.map(m => (m.isMultiLeg ? [m.leg1.wait, m.leg2.wait, m._eta, m._lastBus] : [m.path.displayRouteCode, m._eta])));
+  const is = async (name, r, want) => { const got = show(await r); ck(name, got === JSON.stringify(want), got); };
+  core.setLiveApiBase('https://live.example');
+  const soon = { stopIdx: 2, frac: 0.8 }, late = { stopIdx: 1 };   // 2 and 20 min from BOARD
+  await is('timetable: 10 min, then 25 for the 10:50', plan(null, ['10:50', '11:50']), [[10, 25, 65, true]]);
+  await is('live earlier, same connection: the wait moves to leg 2, the ETA stays', plan(soon, ['10:50', '11:50']), [[2, 33, 65, true]]);
+  await is('live earlier, an earlier connection: its ETA', plan(soon, ['10:20', '10:30', '11:50']), [[2, 3, 35, true]]);
+  await is('live later, the connection is missed: the next one\'s ETA', plan(late, ['10:30', '10:50', '11:50']), [[20, 15, 65, true]]);
+  await is('live later than the last connection: not offered', plan(late, ['10:30']), []);
+  const more = block('TA', ['09:45', '12:00']);
+  await is('live later onto the last connection: flagged last', plan(late, ['10:30', '10:50'], { ta: more }), [[20, 15, 65, true]]);
+  await is('and not flagged when it is not', plan(late, ['10:30', '10:50', '11:50'], { ta: more }), [[20, 15, 65, false]]);
+  // The timetable's bus starts at p2 at 10:06: a bus further back says nothing about it.
+  await is('a bus not due out yet keeps its timetable', plan(late, ['10:30', '10:50'], { ta: block('TA', ['06:00'], [{ time: '10:06', from: 'Sp2', stops: [] }]) }), [[11, 4, 45, true]]);
+  await is('ranking: the transfer leads while its connection holds', plan({ stopIdx: 2 }, ['10:30', '10:50'], { tc: ['10:41'] }), [[10, 5, 45, true], ['TC', 56]]);
+  await is('ranking: the direct bus leads once it is missed', plan(late, ['10:30', '10:50'], { tc: ['10:41'] }), [['TC', 56], [20, 15, 65, true]]);
+  core.setLiveApiBase('');
+}
+
 console.log(`\n${fail ? '\x1b[31m' + fail + ' failed\x1b[0m, ' : ''}\x1b[32m${pass} passed\x1b[0m\n`);
 process.exit(fail ? 1 : 0);

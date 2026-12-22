@@ -1233,8 +1233,8 @@ export function liveApproaching(stops, buses, toIdx, nowMins = _schedNow()) {
 // Wait (minutes, from when you reach the stop) for the soonest LIVE bus that
 // is approaching the board stop AND that you can still catch — a bus arriving
 // up to REACH_GRACE_MIN before you get there still counts (people hurry).
-// Returns Infinity when no live bus is catchable, so callers take min(schedule,
-// live): live can only lower a wait, never raise it.
+// Returns Infinity when no live bus is catchable. For a direct trip callers take
+// min(schedule, live): live can only lower its wait, never raise it.
 export function _liveBoardWaitMins(stops, boardIdx, buses, nowMins, arriveAtStopMins) {
   if (!buses || !buses.length || boardIdx < 0) return Infinity;
   let best = Infinity;
@@ -1537,6 +1537,7 @@ export async function planTrips(origin, dest, {
   if (isCancelled()) return null;
 
   const candidates = [];
+  const relays = new Map(); // forward transfer → { underWay, after }, for the live pass
 
   // ── Direct trips ──────────────────────────────────────────────────────────
   // Board the stop NEAREST the origin, then alight at the stop nearest the
@@ -1717,6 +1718,12 @@ export async function planTrips(origin, dest, {
         yInfo.push({ Y, ride2, travelToY, busAtYMax, times });
       }
       const xfers = [];
+      // Leg 2 once leg 1 was waited for `wait1`: when you are at Y, the wait there, the trip's ETA.
+      const leg2After = (wait1, ride1, t, yj) => {
+        const { ride2, travelToY, times } = yInfo[yj], atY = nowMins + walkMins(board.w) + wait1 + ride1 + walkMins(t);
+        const leg2Wait = _waitFromTimes(times, travelToY, atY, () => B.u.nextTimes(yj, alight.i));
+        return { atY, leg2Wait, eta: Math.round(walkMins(board.w) + wait1 + ride1 + walkMins(t) + leg2Wait + ride2 + walkMins(alight.w)) };
+      };
       for (let xi = board.i + 1; xi < A.u.st.length; xi++) {
         const X = A.u.st[xi];
         // Leg 1 must make progress toward the destination — never ride past it
@@ -1752,10 +1759,8 @@ export async function planTrips(origin, dest, {
             xfers.push({ X, xi, Y, yj, t, leg2Wait, ride1, ride2, eta: Math.round(arriveAt - leaveAt),
                          leaveAt, arriveAt, boardAt: busAtBoard, leg2BoardAt: busAtY, wait1 });
           } else {
-            const arriveB2 = nowMins + walkMins(board.w) + wait1 + ride1 + walkMins(t);
-            const leg2Wait = _waitFromTimes(timesB, travelToY, arriveB2, () => B.u.nextTimes(yj, alight.i));
+            const { leg2Wait, eta } = leg2After(wait1, ride1, t, yj);
             if (leg2Wait >= MAX_WAIT_MIN) continue;
-            const eta = Math.round(walkMins(board.w) + wait1 + ride1 + walkMins(t) + leg2Wait + ride2 + walkMins(alight.w));
             xfers.push({ X, xi, Y, yj, t, leg2Wait, ride1, ride2, eta, wait1 });
           }
         }
@@ -1785,10 +1790,10 @@ export async function planTrips(origin, dest, {
       const yFrom = best.boardAt != null
         ? best.boardAt + best.ride1 + walkMins(best.t)
         : nowMins + walkMins(board.w) + best.wait1 + best.ride1 + walkMins(best.t);
-      const lastBus = _isLastSefer(timesA(best.xi), _travelToStopMins(board.s, boardFrom), boardFrom)
-                   || _isLastSefer(yInfo[best.yj].times, _travelToStopMins(best.Y, yFrom), yFrom);
+      const lastA = _isLastSefer(timesA(best.xi), _travelToStopMins(board.s, boardFrom), boardFrom);
+      const lastFrom = atY => lastA || _isLastSefer(yInfo[best.yj].times, _travelToStopMins(best.Y, atY), atY);
       candidates.push({
-        isMultiLeg: true, _eta: best.eta, _maxWalk: Math.max(board.w, alight.w), _lastBus: lastBus,
+        isMultiLeg: true, _eta: best.eta, _maxWalk: Math.max(board.w, alight.w), _lastBus: lastFrom(yFrom),
         ...(best.boardAt != null
           ? { _leaveAt: best.leaveAt, _arriveAt: best.arriveAt, _boardAt: best.boardAt, _leg2BoardAt: best.leg2BoardAt }
           : null),
@@ -1805,6 +1810,14 @@ export async function planTrips(origin, dest, {
           transferWalkM: Math.round(best.t), transferWalkMins: Math.max(0, Math.round(walkMins(best.t))),
         },
       });
+      if (arriveByMins == null) {
+        // The timetable's leg-1 bus: has it left its first stop by now?
+        const trip = A.u.trips.find(x => x.start <= board.i && best.xi <= x.end && x.mins + travelToBoard >= earliestAtBoard);
+        relays.set(candidates[candidates.length - 1], {
+          underWay: !!trip && trip.mins + _travelFromTerminal(A.u.st[trip.start], trip.mins) <= nowMins,
+          after: wait1 => { const r = leg2After(wait1, best.ride1, best.t, best.yj); return { ...r, lastBus: lastFrom(r.atY) }; },
+        });
+      }
       }
     }
   }
@@ -1818,7 +1831,10 @@ export async function planTrips(origin, dest, {
   // min(scheduleWait, soonest catchable live bus). Live can only LOWER a wait, so
   // if it's missing / slow / fails — or we're planning ahead — the outcome is the
   // schedule-only result, unchanged. Leg-2 stays schedule (it boards in the
-  // future, where current positions don't help). Bounded to the distinct routes
+  // future, where current positions don't help), but its wait is counted again
+  // from when leg 1 now gets you there. A transfer hangs on that connection, so
+  // there a late leg-1 bus counts as well: when the timetable's should be on the
+  // road by now, it is no nearer than the soonest one live shows. Bounded to the distinct routes
   // of the top candidates (LIVE_RANK_MAX_FETCH), plus one per live-only trip
   // (a late last bus only live can confirm); one batched request for all.
   if (live && liveEnabled()) {
@@ -1839,17 +1855,25 @@ export async function planTrips(origin, dest, {
       const arriveAtStop = nowMins + walkMins(leg._bw);
       const liveWait = _liveBoardWaitMins(p.busStopList || [], leg.boardIdx, buses, nowMins, arriveAtStop);
       const schedWait = c.isMultiLeg ? c.leg1.wait : c._wait;
-      if (liveWait < schedWait) {
+      const relay = relays.get(c);
+      if (liveWait < schedWait || (relay?.underWay && liveWait < Infinity)) {
         // Round like the schedule wait so _eta/_wait stay whole minutes.
         const lw = Math.max(0, Math.round(liveWait));
-        c._eta = Math.max(0, c._eta - (schedWait - lw));
-        if (c.isMultiLeg) { c.leg1.wait = lw; c.leg1._live = true; }
-        else { c._wait = lw; c._live = true; delete c._liveOnly; }
+        if (relay) {
+          const { leg2Wait, eta, lastBus } = relay.after(lw);
+          c.leg1.wait = lw; c.leg1._live = true;
+          c.leg2.wait = Math.round(leg2Wait); c._eta = eta; c._lastBus = lastBus;
+          c._missed = leg2Wait >= MAX_WAIT_MIN;
+        } else {
+          c._eta = Math.max(0, c._eta - (schedWait - lw));
+          c._wait = lw; c._live = true; delete c._liveOnly;
+        }
       }
     }
   }
-  // Live-only trips whose late bus live didn't confirm (or couldn't be asked).
-  for (let i = candidates.length; i--;) if (candidates[i]._liveOnly) candidates.splice(i, 1);
+  // Live-only trips whose late bus live didn't confirm (or couldn't be asked),
+  // and transfers whose late leg-1 bus misses the last connection.
+  for (let i = candidates.length; i--;) if (candidates[i]._liveOnly || candidates[i]._missed) candidates.splice(i, 1);
 
 
   // Redundant-transfer filter: if a single bus already makes the whole trip

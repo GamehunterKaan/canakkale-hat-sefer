@@ -149,6 +149,18 @@ try {
     // …unless the line is no longer one the run looks for.
     assert.equal(lostDirections([{ id: 'weekday', routes: {} }], before, new Set(['c2'])).length, 0);
     assert.equal(lostDirections([{ id: 'weekday', routes: {} }], before, new Set(['c1'])).length, 1);
+    // A Friday-only override ending is not a lost line while its regular timetable stays…
+    const line = (slug, ...times) => ({ slug, dir0: { times: [times[0]] }, dir1: { times: [times[1]] } });
+    const friday = { id: 'recurring-cuma', kind: 'recurring', routes: { 'Ç1': line('c1', '08:15', '09:15'), 'Ç2': line('c2', '08:30', '09:30') } };
+    const weekdays = { id: 'weekday', kind: 'weekday', routes: { 'Ç1': line('c1', '08:00', '09:00'), 'Ç2': line('c2', '08:30', '09:30') } };
+    assert.equal(lostDirections([weekdays, { ...friday, routes: { 'Ç2': friday.routes['Ç2'] } }], [weekdays, friday]).length, 0);
+    // …but one direction of a Friday entry that stays is still a loss,
+    const oneWay = { ...friday.routes['Ç1'], dir1: { times: [] } };
+    assert.equal(lostDirections([weekdays, { ...friday, routes: { ...friday.routes, 'Ç1': oneWay } }], [weekdays, friday]).length, 1);
+    // and so is a line leaving a weekday timetable, or every timetable at once.
+    assert.equal(lostDirections([{ ...weekdays, routes: { 'Ç2': weekdays.routes['Ç2'] } }, friday], [weekdays, friday]).length, 1);
+    assert.deepEqual(lostDirections([{ ...weekdays, routes: { 'Ç2': weekdays.routes['Ç2'] } }, { ...friday, routes: { 'Ç2': friday.routes['Ç2'] } }], [weekdays, friday]).map(l => l.message),
+      ['weekday/Ç1: 2 of 2 directions lost their departures', 'recurring-cuma/Ç1: 2 of 2 directions lost their departures']);
     assert.ok(sameData({ fetchedAt: 1, a: { x: 1, y: 2 } }, { a: { y: 2, x: 1 }, fetchedAt: 2 }));
   });
 

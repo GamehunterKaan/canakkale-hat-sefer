@@ -45,6 +45,8 @@ const fromSite = network => network?.routes?.length && network.routes.every(r =>
 // all of it, is a misread page, not a timetable change. `expected` limits the
 // check to the lines this run still looks for (the network's, plus the
 // index's extras): one gone from both was removed from the site on purpose.
+// A line dropped from a recurring (Friday-only) timetable is that override
+// ending when the line still has its regular timetable.
 const departures = d => (d?.times?.length || 0) + (d?.trips || []).filter(t => t.from).length;
 export function lostDirections(schedules, previous = [], expected = null) {
   const out = [];
@@ -52,6 +54,7 @@ export function lostDirections(schedules, previous = [], expected = null) {
     const now = schedules.find(s => s.id === old.id)?.routes || {};
     for (const [code, was] of Object.entries(old.routes)) {
       if (expected && !expected.has(was.slug)) continue;
+      if (old.kind === 'recurring' && !now[code] && schedules.some(s => s.kind !== 'recurring' && ['dir0', 'dir1'].some(d => departures(s.routes[code]?.[d])))) continue;
       const before = ['dir0', 'dir1'].filter(d => departures(was[d])).length;
       const after = ['dir0', 'dir1'].filter(d => departures(now[code]?.[d])).length;
       if (after < before) out.push({ slug: was.slug, message: `${old.id}/${code}: ${before - after} of ${before} directions lost their departures` });

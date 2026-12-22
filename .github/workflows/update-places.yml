@@ -30,7 +30,7 @@ jobs:
       # prunes to the bbox via row-group statistics, so this pulls a few MB
       # rather than the multi-gigabyte global places theme.
       - name: Install Overture CLI
-        run: pip install overturemaps
+        run: pip install overturemaps==2.2.0
 
       # The bbox comes from the script (which derives it from core.js MAP_BOUNDS)
       # rather than being restated here — a third copy would silently keep
@@ -52,4 +52,8 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/places.json
-          git diff --staged --quiet || git commit -m "chore: update places data $(date -u '+%Y-%m-%d')" && git push
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update places data $(date -u '+%Y-%m-%d')"
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi

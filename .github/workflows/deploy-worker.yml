@@ -48,7 +48,7 @@ jobs:
           ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -n "$ACCOUNT_ID" ]; then export CLOUDFLARE_ACCOUNT_ID="$ACCOUNT_ID"; fi
-          npx --yes wrangler@4 deploy
+          npx --yes wrangler@4.176.2 deploy
 
       # The deployed worker answers the site, with the fields the app reads.
       - name: Smoke test

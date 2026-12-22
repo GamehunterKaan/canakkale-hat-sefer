@@ -6,3 +6,5 @@ scripts/node_modules/
 test/results.txt
 /tmp/
 __pycache__/
+# Local Cloudflare cache (account info); never commit.
+live-proxy/.wrangler/

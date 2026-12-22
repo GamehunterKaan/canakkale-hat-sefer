@@ -29,6 +29,11 @@ export function todayParts(now = new Date()) {
   };
 }
 
+// The city's clock: raw minutes since midnight in Istanbul, whatever the
+// device's timezone.
+const _cityClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Istanbul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function cityNowMins(now = new Date()) { return _clockMin(_cityClock.format(now)); }
+
 // Freshness comes from successful source verification, not the timetable's age:
 // an unchanged seasonal timetable can legitimately remain current for months.
 export function scheduleHealth(status, data, now = Date.now()) {
@@ -666,10 +671,11 @@ function _stopIndexNear(stops, name, from, pathCache) {
 // trips that start elsewhere (`from`, with their later timed `stops`) or end
 // early (`to`). A trip that meets none of this path's stops is left out: the
 // timetable still lists it, but no stop is ever shown a bus that never comes.
-export function schedTripsForPath(schedEntry, path, pathCache = _pathCache) {
+// `day` puts `mins` on the service day that many days after today (+1440 each).
+export function schedTripsForPath(schedEntry, path, pathCache = _pathCache, day = 0) {
   const dir = schedEntry && pickSchedDir(schedEntry, path), stops = path?.busStopList || [];
   if (!dir || !stops.length) return [];
-  const block = schedEntry[dir], last = stops.length - 1, out = [];
+  const block = schedEntry[dir], last = stops.length - 1, out = [], minOf = t => _tmMin(t) + day * 1440;
   const indexOf = (name, from = 0, end = false) => {
     const i = _stopIndex(stops, name, from, end);
     return i >= 0 ? i : _stopIndexNear(stops, name, from, pathCache);
@@ -679,7 +685,7 @@ export function schedTripsForPath(schedEntry, path, pathCache = _pathCache) {
   // Buses that leave together run as far as the furthest of them.
   const ends = new Map();
   for (const trip of (block.trips || []).filter(t => !t.from)) ends.set(trip.time, Math.max(ends.get(trip.time) ?? 0, endOf(trip, 0)));
-  for (const time of block.times || []) out.push({ time, mins: _tmMin(time), start: 0, end: ends.get(time) ?? last });
+  for (const time of block.times || []) out.push({ time, mins: minOf(time), start: 0, end: ends.get(time) ?? last });
   for (const trip of (block.trips || []).filter(t => t.from)) {
     let start = indexOf(trip.from), at = trip.time;
     for (const [name, time] of start < 0 ? trip.stops || [] : []) {
@@ -688,7 +694,7 @@ export function schedTripsForPath(schedEntry, path, pathCache = _pathCache) {
     }
     if (start < 0) continue;
     const end = endOf(trip, start);
-    if (end > start) out.push({ time: trip.time, mins: _tmMin(at) - _travelToStopMins(stops[start], _tmMin(at)), start, end });
+    if (end > start) out.push({ time: trip.time, mins: minOf(at) - _travelToStopMins(stops[start], minOf(at)), start, end });
   }
   return out.sort((a, b) => a.mins - b.mins);
 }
@@ -749,13 +755,17 @@ export const _clockMin = t => { const [h, m] = t.split(':').map(Number); return 
 // also works with planOffset (plan-ahead), which is a raw delta.
 export function _schedFrame(rawMin) { const c = ((rawMin % 1440) + 1440) % 1440; return c < 240 ? c + 1440 : c; }
 
-export function _schedNow() { const d = new Date(); return _schedFrame(d.getHours()*60 + d.getMinutes()); }
+export function _schedNow() { return _schedFrame(cityNowMins()); }
+
+// The service day a planning minute falls on, in days after today's. Minutes in
+// the service-day frame run on past its end: 1440 more is the next day's.
+export const dayOffsetOf = mins => Math.floor((mins - 240) / 1440);
 
 // Minutes until the next occurrence of HH:MM relative to the raw clock `nowRaw`.
 export const _untilClock = (hhmm, nowRaw) => { const d = (_clockMin(hhmm) - nowRaw) % 1440; return d < 0 ? d + 1440 : d; };
 
 // The next n departures, soonest first, regardless of the midnight wrap.
-export function _nextTimes(times, n, nowRaw = new Date().getHours()*60 + new Date().getMinutes()) { return times.slice().sort((a, b) => _untilClock(a, nowRaw) - _untilClock(b, nowRaw)).slice(0, n); }
+export function _nextTimes(times, n, nowRaw = cityNowMins()) { return times.slice().sort((a, b) => _untilClock(a, nowRaw) - _untilClock(b, nowRaw)).slice(0, n); }
 
 // ── Recorded segment times ──────────────────────────────────────────────────
 // data/segment-times.json is a model fitted on buses recorded between stops
@@ -777,8 +787,8 @@ const _segCache = new WeakMap(); // model route → Map(key → cumulative minut
 // The model is keyed by Kentkart's route codes ("960|0"); the network now
 // names lines the municipality site's way ("Ç960"), with the same stop ids,
 // so the sequence alone identifies a direction. `day` fixes the day type
-// ('Mon-Thu', 'Fri', 'Sat', 'Sun'), for tests; by default it is today's
-// service day.
+// ('Mon-Thu', 'Fri', 'Sat', 'Sun'), for tests; by default it is the service
+// day of the minute asked about.
 // One spelling for a line code across the old and new sources: "Ç11K Ekspres",
 // "11K-E" and "11KEKS" are all 11KX; "ÇT3E" and "ÇT3 Ekspres" are T3X.
 export const _segCode = code => String(code || '').toLocaleUpperCase('tr').replace(/\s+/g, '')
@@ -806,9 +816,12 @@ export function setSegmentModel(model, paths = _pathCache, { day = null } = {}) 
   return n;
 }
 
-function _segDay() {
+let _segToday = {};              // { hour, dow }: today's service day, looked up once an hour
+function _segDay(atMins) {
   if (_seg.day) return _seg.day;
-  const w = new Date(Date.now() - 240 * 60000).getDay();
+  const hour = Math.floor(Date.now() / 3600000);
+  if (_segToday.hour !== hour) _segToday = { hour, dow: todayParts().dayOfWeek };
+  const w = ((_segToday.dow + dayOffsetOf(atMins)) % 7 + 7) % 7;
   return w === 5 ? 'Fri' : w === 6 ? 'Sat' : w === 0 ? 'Sun' : 'Mon-Thu';
 }
 
@@ -816,7 +829,7 @@ function _segDay() {
 // (service-day frame). Each segment is scaled by the hour the bus reaches it.
 // Cached per 10-minute start slot.
 function _segCumulative(stops, r, from, atMins) {
-  const day = _segDay(), slot = Math.round(atMins / 10);
+  const day = _segDay(atMins), slot = Math.round(atMins / 10);
   let cache = _segCache.get(r);
   if (!cache) _segCache.set(r, cache = new Map());
   const key = day + '|' + from + '|' + slot;
@@ -890,12 +903,12 @@ export function _rideMins(stops, boardIdx, alightIdx, atMins = _schedNow()) {
 // pre-sorted terminal-departure minutes. `travelToBoardMins` is how long after
 // the terminal departure the bus reaches the boarding stop (from GTFS offsets).
 // Returns minutes to wait. 20 = schedule unknown but route is live; large =
-// wrapped to tomorrow.
-export function _waitFromTimes(times, travelToBoardMins, fromMins) {
+// wrapped to tomorrow. `nextDay` returns the next service day's minutes (+1440)
+// for that wrap; by default the same timetable again. Infinity = no bus then either.
+export function _waitFromTimes(times, travelToBoardMins, fromMins, nextDay = () => times.map(t => t + 1440)) {
   if (!times.length) return 20;
-  const a = _earliestBoardAt(times, travelToBoardMins, fromMins);
-  if (a != null) return Math.max(0, Math.round(a - fromMins));
-  return Math.max(0, Math.round(times[0] + travelToBoardMins + 1440 - fromMins)); // first bus tomorrow
+  const a = _earliestBoardAt(times, travelToBoardMins, fromMins) ?? _earliestBoardAt(nextDay(), travelToBoardMins, fromMins);
+  return a == null ? Infinity : Math.max(0, Math.round(a - fromMins));
 }
 
 // Arrive-by (backward) selection. `times` are pre-sorted ascending terminal
@@ -1052,28 +1065,48 @@ function _shape(path) {
   const xy = ([a, b]) => [b * kx, a * ky];
   const P = pts.map(xy), cum = [0];
   for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
-  sh = { P, cum, xy, stopAlong: [] };
-  let from = 0;
-  for (const s of stops) {
-    const hit = _project(sh, xy([+s.lat, +s.lng]), { minAlong: from - 20 });
-    sh.stopAlong.push(hit ? hit.along : from);
-    if (hit) from = hit.along;
+  sh = { P, cum, xy, pts, stopAlong: [] };
+  // All stops are placed together: in order, with the least distance beyond
+  // 30 m of each one's nearest pass, on the earliest such pass. (One by one,
+  // a stop nearer to a later pass would drag every stop after it along.)
+  const n = P.length - 1, m = n > 0 ? stops.length : 0;
+  const at = stops.map(s => _projections(sh, xy([+s.lat, +s.lng])));
+  const back = (k, i) => Math.max(0, at[k - 1][i].along - at[k][i].along - 20);   // stop k behind the one before, on the same segment
+  const total = [], rest = [];   // the least cost of stops k.. with k on segment i; on i or later
+  for (let k = m - 1; k >= 0; k--) {
+    const best = Math.min(...at[k].map(h => h.off));
+    total[k] = new Float64Array(n); rest[k] = new Float64Array(n + 1).fill(Infinity);
+    for (let i = n - 1; i >= 0; i--) {
+      total[k][i] = Math.max(0, at[k][i].off - best - 30) + (k + 1 < m ? Math.min(total[k + 1][i] + back(k + 1, i), rest[k + 1][i + 1]) : 0);
+      rest[k][i] = Math.min(total[k][i], rest[k][i + 1]);
+    }
+  }
+  for (let k = 0, i = 0, from = 0; k < stops.length; k++) {
+    if (m && (k === 0 || total[k][i] + back(k, i) > rest[k][i + 1])) {
+      if (k > 0) i++;
+      while (total[k][i] > rest[k][i]) i++;
+    }
+    if (m) from = Math.max(from, at[k][i].along);
+    sh.stopAlong.push(from);
   }
   _shapes.set(path, sh);
   return sh;
+}
+// The nearest point to `q` on each segment of the shape, in order.
+function _projections(sh, q) {
+  const hits = [];
+  for (let i = 0; i < sh.P.length - 1; i++) {
+    const [ax, ay] = sh.P[i], [bx, by] = sh.P[i + 1], dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((q[0] - ax) * dx + (q[1] - ay) * dy) / len2)) : 0;
+    hits.push({ along: sh.cum[i] + t * Math.sqrt(len2), off: Math.hypot(q[0] - (ax + t * dx), q[1] - (ay + t * dy)), bearing: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 });
+  }
+  return hits;
 }
 // Nearest point of the shape to `q`: { along, off, bearing }. Among the
 // passes within 30 m of the nearest, the one heading the way the bus is
 // (`heading`, degrees; null = unknown), then the earliest.
 function _project(sh, q, { minAlong = -Infinity, heading = null } = {}) {
-  const hits = [];
-  for (let i = 0; i < sh.P.length - 1; i++) {
-    const [ax, ay] = sh.P[i], [bx, by] = sh.P[i + 1], dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
-    const t = len2 ? Math.max(0, Math.min(1, ((q[0] - ax) * dx + (q[1] - ay) * dy) / len2)) : 0;
-    const along = sh.cum[i] + t * Math.sqrt(len2);
-    if (along < minAlong) continue;
-    hits.push({ along, off: Math.hypot(q[0] - (ax + t * dx), q[1] - (ay + t * dy)), bearing: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 });
-  }
+  const hits = _projections(sh, q).filter(h => h.along >= minAlong);
   if (!hits.length) return null;
   const best = Math.min(...hits.map(h => h.off));
   const near = hits.filter(h => h.off <= best + 30);
@@ -1220,8 +1253,8 @@ export function liveApproaching(stops, buses, toIdx, nowMins = _schedNow()) {
 // Wait (minutes, from when you reach the stop) for the soonest LIVE bus that
 // is approaching the board stop AND that you can still catch — a bus arriving
 // up to REACH_GRACE_MIN before you get there still counts (people hurry).
-// Returns Infinity when no live bus is catchable, so callers take min(schedule,
-// live): live can only lower a wait, never raise it.
+// Returns Infinity when no live bus is catchable. For a direct trip callers take
+// min(schedule, live): live can only lower its wait, never raise it.
 export function _liveBoardWaitMins(stops, boardIdx, buses, nowMins, arriveAtStopMins) {
   if (!buses || !buses.length || boardIdx < 0) return Infinity;
   let best = Infinity;
@@ -1249,30 +1282,24 @@ export function movedPast(pos, boardStop, nextStop, m) {
   return dN < dB;
 }
 
-// The board→alight PORTION of a route's road shape (not the whole line): slice
-// pointList between the points nearest the board and alight stops.
-export function routeSliceCoords(pointList, board, alight) {
-  if (!pointList || !pointList.length || !board || !alight) return [];
-  const near = (lat, lng) => {
-    let bi = 0, bd = Infinity;
-    for (let i = 0; i < pointList.length; i++) {
-      const d = haversine(lat, lng, parseFloat(pointList[i].lat), parseFloat(pointList[i].lng));
-      if (d < bd) { bd = d; bi = i; }
-    }
-    return bi;
+// The board→alight PORTION of a route's road shape (not the whole line), as
+// [lat, lng] points: cut where the two stops sit along the shape.
+export function routeSliceCoords(path, boardIdx, alightIdx) {
+  if (!path) return [];
+  const { pts, cum, stopAlong } = _shape(path), from = stopAlong[boardIdx], to = stopAlong[alightIdx];
+  if (!(from <= to)) return [];
+  const at = d => {
+    const i = Math.max(1, cum.findIndex(c => c >= d)), t = (d - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+    return [0, 1].map(k => pts[i - 1][k] + (pts[i][k] - pts[i - 1][k]) * t);
   };
-  let i1 = near(parseFloat(board.lat), parseFloat(board.lng));
-  let i2 = near(parseFloat(alight.lat), parseFloat(alight.lng));
-  if (i1 > i2) { const t = i1; i1 = i2; i2 = t; }
-  return pointList.slice(i1, i2 + 1).map(p => [parseFloat(p.lat), parseFloat(p.lng)]);
+  return [at(from), ...pts.filter((_, i) => cum[i] > from && cum[i] < to), at(to)];
 }
 
 // Is the current step's arrival condition satisfied at this position?
 export function guidedStepMet(step, pos) {
   if (step.type === 'WALK' || step.type === 'TRANSFER') return withinM(pos, step.to, GUIDED_ARRIVE_M);
   if (step.type === 'WAIT') {
-    const bIdx = step.stops.findIndex(s => s.stopId === step.boardId);
-    const next = bIdx >= 0 ? step.stops[bIdx + 1] : null;
+    const next = step.boardIdx >= 0 ? step.stops[step.boardIdx + 1] : null;
     return movedPast(pos, step.boardStop, next, GUIDED_BOARDED_M);
   }
   if (step.type === 'RIDE') return withinM(pos, step.alightStop, GUIDED_ARRIVE_M);
@@ -1333,6 +1360,24 @@ export function getActiveSchedule() {
 }
 
 export function getActiveRoutes() { return getActiveSchedule()?.routes || {}; }
+
+// The same for the service day `n` days after today's (0 = today).
+export function routesForDayOffset(n) {
+  return scheduleForDay(_schedule?.schedules, todayParts(new Date(Date.now() + n * 86400000)))?.routes || {};
+}
+
+// Where a leg boards and alights on its path: indices into busStopList, alight
+// after board. A loop route calls at a stop twice; the pair is then the
+// shortest ride (the bus passes the board stop again before the alight stop).
+// { bi: -1, ai: -1 } when the path does not run from one to the other.
+export function legStopIdx(path, boardId, alightId) {
+  let best = { bi: -1, ai: -1 }, board = -1;
+  (path?.busStopList || []).forEach((s, i) => {
+    if (board >= 0 && String(s.stopId) === String(alightId) && (best.bi < 0 || i - board < best.ai - best.bi)) best = { bi: board, ai: i };
+    if (String(s.stopId) === String(boardId)) board = i;
+  });
+  return best;
+}
 
 // i18n: core owns the dictionary, the caller owns where the language lives
 // (ui.js keeps it in localStorage-backed SETTINGS). Returns a t() with the exact
@@ -1433,9 +1478,11 @@ export async function _walkDistances(point, stops, reverse, { cache = NULL_CACHE
 //
 // opts:
 //   pathCache   route/stop paths           (default: the dataset from init())
-//   dayData     active schedule routes     (default: the dataset from init())
+//   dayData     active schedule routes     (default: the dataset from init(), for nowMins's day)
 //   settings    { walkRadius, walkSpeedMpm }
-//   nowMins     service-day frame minutes  (caller owns "now" — it depends on planOffset)
+//   nowMins     service-day frame minutes  (caller owns "now" — it depends on planOffset).
+//               Not wrapped: 1440 more is the next service day (dayOffsetOf), and
+//               every clock on the returned trips is in this same frame.
 //   arriveByMins service-day frame minutes: plan BACKWARD so every trip lands by
 //               this deadline (latest catchable bus per route). null = forward.
 //   live        consult live buses         (false when planning ahead; off without LIVE_API_BASE)
@@ -1444,9 +1491,9 @@ export async function _walkDistances(point, stops, reverse, { cache = NULL_CACHE
 //   isCancelled () => boolean              preserves the caller's generation semantics
 export async function planTrips(origin, dest, {
   pathCache = _pathCache,
-  dayData = getActiveRoutes(),
-  settings = SETTINGS_DEFAULTS,
   nowMins = _schedNow(),
+  dayData = routesForDayOffset(dayOffsetOf(nowMins)),
+  settings = SETTINGS_DEFAULTS,
   arriveByMins = null,
   live = true,
   walkCache = NULL_CACHE,
@@ -1468,15 +1515,17 @@ export async function planTrips(origin, dest, {
 
   // Usable paths with pre-sorted schedule times (skip paths with no timetable
   // today). Student lines (OGR…) count like any other once they have one.
-  const usable = [];
+  const usable = [], day = dayOffsetOf(nowMins), nextDayData = routesForDayOffset(day + 1);
   for (const pe of pathCache) {
     const p = pe.path, st = p.busStopList || [];
     if (!st.length) continue;
     const entry = findSchedEntry(dayData, p.displayRouteCode);
     if (!entry) continue;
+    let next = null;   // the next day's trips, placed only when a wait wraps to them
     usable.push({
       p, route: pe.route, st, code: p.displayRouteCode,
-      trips: schedTripsForPath(entry, p, pathCache),
+      trips: schedTripsForPath(entry, p, pathCache, day),
+      nextTimes: (bi, ai) => _tripMinsAt(next ??= schedTripsForPath(findSchedEntry(nextDayData, p.displayRouteCode), p, pathCache, day + 1), bi, ai),
     });
   }
 
@@ -1503,6 +1552,7 @@ export async function planTrips(origin, dest, {
   if (isCancelled()) return null;
 
   const candidates = [];
+  const relays = new Map(); // forward transfer → { underWay, after }, for the live pass
 
   // ── Direct trips ──────────────────────────────────────────────────────────
   // Board the stop NEAREST the origin, then alight at the stop nearest the
@@ -1524,7 +1574,7 @@ export async function planTrips(origin, dest, {
     boards.sort((a, b) => a.w - b.w);
     const inTime = (times, pair) => {
       const boardArr = nowMins + walkMins(pair.bw), travel = _travelToStopMins(u.st[pair.bi], arriveByMins ?? boardArr);
-      if (arriveByMins == null) return _waitFromTimes(times, travel, boardArr) < MAX_WAIT_MIN;
+      if (arriveByMins == null) return _waitFromTimes(times, travel, boardArr, () => u.nextTimes(pair.bi, pair.ai)) < MAX_WAIT_MIN;
       const latestAtBoard = arriveByMins - _rideMins(u.st, pair.bi, pair.ai, arriveByMins) - walkMins(pair.aw);
       return _latestBoardAt(times, travel, latestAtBoard, boardArr) != null;
     };
@@ -1537,8 +1587,10 @@ export async function planTrips(origin, dest, {
         if (w != null && w <= MAXW) alights.push({ j, w });
       }
       alights.sort((a, b) => a.w - b.w);
+      const again = boards.filter(x => x.i > b.i && u.st[x.i].stopId === u.st[b.i].stopId);
       for (const a of alights) {
-        const pair = { bi: b.i, bw: b.w, ai: a.j, aw: a.w };
+        // A loop that calls at the board stop again before the alight stop: board then.
+        const pair = { bi: again.filter(x => x.i < a.j).pop()?.i ?? b.i, bw: b.w, ai: a.j, aw: a.w };
         // A timetable whose trips all miss the pair means no bus, not an unknown schedule.
         const times = _tripMinsAt(u.trips, pair.bi, pair.ai);
         if (u.trips.length && !times.length) continue;
@@ -1588,7 +1640,7 @@ export async function planTrips(origin, dest, {
       timing = { _leaveAt: leaveAt, _arriveAt: arriveAt, _boardAt: busAtBoard };
     } else {
       const travelToBoard = _travelToStopMins(u.st[chosen.bi], boardArr);
-      wait = _waitFromTimes(times, travelToBoard, boardArr);
+      wait = _waitFromTimes(times, travelToBoard, boardArr, () => u.nextTimes(chosen.bi, chosen.ai));
       if (wait >= MAX_WAIT_MIN) {
         // When today's last bus has already passed the board stop (not just a
         // long gap before the next one), a late one may still be approaching.
@@ -1603,11 +1655,11 @@ export async function planTrips(origin, dest, {
     }
     candidates.push({
       isMultiLeg: false, path: u.p, route: u.route,
-      board: u.st[chosen.bi], alight: u.st[chosen.ai],
+      board: u.st[chosen.bi], alight: u.st[chosen.ai], boardIdx: chosen.bi, alightIdx: chosen.ai,
       walkB: Math.round(chosen.bw), walkA: Math.round(chosen.aw),
       sc: chosen.ai - chosen.bi, _wait: wait, _eta: eta, _maxWalk: Math.max(chosen.bw, chosen.aw),
       _lastBus: liveOnly || _isLastSefer(times, _travelToStopMins(u.st[chosen.bi], timing ? timing._boardAt : boardArr), timing ? timing._boardAt : boardArr),
-      _bi: chosen.bi, _bw: chosen.bw, // transient: board index + walk metres, for the live pass
+      _bw: chosen.bw, // transient: walk metres, for the live pass
       ...(liveOnly && { _liveOnly: true }), // transient: kept only if the live pass finds the bus
       ...timing,
     });
@@ -1639,7 +1691,7 @@ export async function planTrips(origin, dest, {
   for (const A of originPaths) {
     const board = nearest(A.boards, x => {
       const times = _tripMinsAt(A.u.trips, x.i), at = nowMins + walkMins(x.w), travel = _travelToStopMins(x.s, at);
-      return times.length > 0 && (arriveByMins == null ? _waitFromTimes(times, travel, at) < MAX_WAIT_MIN
+      return times.length > 0 && (arriveByMins == null ? _waitFromTimes(times, travel, at, () => A.u.nextTimes(x.i)) < MAX_WAIT_MIN
         : _latestBoardAt(times, travel, arriveByMins, at) != null);
     }, A.u.trips);
     const earliestAtBoard = nowMins + walkMins(board.w);
@@ -1652,7 +1704,7 @@ export async function planTrips(origin, dest, {
     // wait (the leg-1 bus is chosen backward from the leg-2 connection below).
     let leg1Wait = 0;
     if (arriveByMins == null) {
-      leg1Wait = _waitFromTimes(boardTimes, travelToBoard, earliestAtBoard);
+      leg1Wait = _waitFromTimes(boardTimes, travelToBoard, earliestAtBoard, () => A.u.nextTimes(board.i));
       if (leg1Wait >= MAX_WAIT_MIN) continue;
     }
     for (const B of destPaths) {
@@ -1681,13 +1733,19 @@ export async function planTrips(origin, dest, {
         yInfo.push({ Y, ride2, travelToY, busAtYMax, times });
       }
       const xfers = [];
+      // Leg 2 once leg 1 was waited for `wait1`: when you are at Y, the wait there, the trip's ETA.
+      const leg2After = (wait1, ride1, t, yj) => {
+        const { ride2, travelToY, times } = yInfo[yj], atY = nowMins + walkMins(board.w) + wait1 + ride1 + walkMins(t);
+        const leg2Wait = _waitFromTimes(times, travelToY, atY, () => B.u.nextTimes(yj, alight.i));
+        return { atY, leg2Wait, eta: Math.round(walkMins(board.w) + wait1 + ride1 + walkMins(t) + leg2Wait + ride2 + walkMins(alight.w)) };
+      };
       for (let xi = board.i + 1; xi < A.u.st.length; xi++) {
         const X = A.u.st[xi];
         // Leg 1 must make progress toward the destination — never ride past it
         // to a far terminal and double back (e.g. home → İskele → faculty).
         if (haversine(+X.lat, +X.lng, D.lat, D.lng) > boardToDest) continue;
         if (A.u.trips.length && !timesA(xi).length) continue;
-        const wait1 = arriveByMins == null ? _waitFromTimes(timesA(xi), travelToBoard, earliestAtBoard) : 0;
+        const wait1 = arriveByMins == null ? _waitFromTimes(timesA(xi), travelToBoard, earliestAtBoard, () => A.u.nextTimes(board.i, xi)) : 0;
         const ride1 = _rideMins(A.u.st, board.i, xi, arriveByMins ?? earliestAtBoard + wait1);
         if (wait1 >= MAX_WAIT_MIN) continue;
         for (let yj = 0; yj < alight.i; yj++) {
@@ -1716,10 +1774,8 @@ export async function planTrips(origin, dest, {
             xfers.push({ X, xi, Y, yj, t, leg2Wait, ride1, ride2, eta: Math.round(arriveAt - leaveAt),
                          leaveAt, arriveAt, boardAt: busAtBoard, leg2BoardAt: busAtY, wait1 });
           } else {
-            const arriveB2 = nowMins + walkMins(board.w) + wait1 + ride1 + walkMins(t);
-            const leg2Wait = _waitFromTimes(timesB, travelToY, arriveB2);
+            const { leg2Wait, eta } = leg2After(wait1, ride1, t, yj);
             if (leg2Wait >= MAX_WAIT_MIN) continue;
-            const eta = Math.round(walkMins(board.w) + wait1 + ride1 + walkMins(t) + leg2Wait + ride2 + walkMins(alight.w));
             xfers.push({ X, xi, Y, yj, t, leg2Wait, ride1, ride2, eta, wait1 });
           }
         }
@@ -1749,26 +1805,34 @@ export async function planTrips(origin, dest, {
       const yFrom = best.boardAt != null
         ? best.boardAt + best.ride1 + walkMins(best.t)
         : nowMins + walkMins(board.w) + best.wait1 + best.ride1 + walkMins(best.t);
-      const lastBus = _isLastSefer(timesA(best.xi), _travelToStopMins(board.s, boardFrom), boardFrom)
-                   || _isLastSefer(yInfo[best.yj].times, _travelToStopMins(best.Y, yFrom), yFrom);
+      const lastA = _isLastSefer(timesA(best.xi), _travelToStopMins(board.s, boardFrom), boardFrom);
+      const lastFrom = atY => lastA || _isLastSefer(yInfo[best.yj].times, _travelToStopMins(best.Y, atY), atY);
       candidates.push({
-        isMultiLeg: true, _eta: best.eta, _maxWalk: Math.max(board.w, alight.w), _lastBus: lastBus,
+        isMultiLeg: true, _eta: best.eta, _maxWalk: Math.max(board.w, alight.w), _lastBus: lastFrom(yFrom),
         ...(best.boardAt != null
           ? { _leaveAt: best.leaveAt, _arriveAt: best.arriveAt, _boardAt: best.boardAt, _leg2BoardAt: best.leg2BoardAt }
           : null),
         leg1: {
-          path: A.u.p, route: A.u.route, board: board.s, alight: best.X,
+          path: A.u.p, route: A.u.route, board: board.s, alight: best.X, boardIdx: board.i, alightIdx: best.xi,
           walkB: Math.round(board.w), sc: best.xi - board.i, wait: best.wait1,
           ride: Math.round(best.ride1),
-          _bi: board.i, _bw: board.w, // transient: board index + walk metres, for the live pass
+          _bw: board.w, // transient: walk metres, for the live pass
         },
         leg2: {
-          path: B.u.p, route: B.u.route, board: best.Y, alight: alight.s,
+          path: B.u.p, route: B.u.route, board: best.Y, alight: alight.s, boardIdx: best.yj, alightIdx: alight.i,
           walkA: Math.round(alight.w), sc: alight.i - best.yj, wait: Math.round(best.leg2Wait),
           ride: Math.round(best.ride2),
           transferWalkM: Math.round(best.t), transferWalkMins: Math.max(0, Math.round(walkMins(best.t))),
         },
       });
+      if (arriveByMins == null) {
+        // The timetable's leg-1 bus: has it left its first stop by now?
+        const trip = A.u.trips.find(x => x.start <= board.i && best.xi <= x.end && x.mins + travelToBoard >= earliestAtBoard);
+        relays.set(candidates[candidates.length - 1], {
+          underWay: !!trip && trip.mins + _travelFromTerminal(A.u.st[trip.start], trip.mins) <= nowMins,
+          after: wait1 => { const r = leg2After(wait1, best.ride1, best.t, best.yj); return { ...r, lastBus: lastFrom(r.atY) }; },
+        });
+      }
       }
     }
   }
@@ -1782,7 +1846,10 @@ export async function planTrips(origin, dest, {
   // min(scheduleWait, soonest catchable live bus). Live can only LOWER a wait, so
   // if it's missing / slow / fails — or we're planning ahead — the outcome is the
   // schedule-only result, unchanged. Leg-2 stays schedule (it boards in the
-  // future, where current positions don't help). Bounded to the distinct routes
+  // future, where current positions don't help), but its wait is counted again
+  // from when leg 1 now gets you there. A transfer hangs on that connection, so
+  // there a late leg-1 bus counts as well: when the timetable's should be on the
+  // road by now, it is no nearer than the soonest one live shows. Bounded to the distinct routes
   // of the top candidates (LIVE_RANK_MAX_FETCH), plus one per live-only trip
   // (a late last bus only live can confirm); one batched request for all.
   if (live && liveEnabled()) {
@@ -1801,19 +1868,27 @@ export async function planTrips(origin, dest, {
       if (!buses) continue;
       leg.buses = buses; // surface live buses on the card and detail
       const arriveAtStop = nowMins + walkMins(leg._bw);
-      const liveWait = _liveBoardWaitMins(p.busStopList || [], leg._bi, buses, nowMins, arriveAtStop);
+      const liveWait = _liveBoardWaitMins(p.busStopList || [], leg.boardIdx, buses, nowMins, arriveAtStop);
       const schedWait = c.isMultiLeg ? c.leg1.wait : c._wait;
-      if (liveWait < schedWait) {
+      const relay = relays.get(c);
+      if (liveWait < schedWait || (relay?.underWay && liveWait < Infinity)) {
         // Round like the schedule wait so _eta/_wait stay whole minutes.
         const lw = Math.max(0, Math.round(liveWait));
-        c._eta = Math.max(0, c._eta - (schedWait - lw));
-        if (c.isMultiLeg) { c.leg1.wait = lw; c.leg1._live = true; }
-        else { c._wait = lw; c._live = true; delete c._liveOnly; }
+        if (relay) {
+          const { leg2Wait, eta, lastBus } = relay.after(lw);
+          c.leg1.wait = lw; c.leg1._live = true;
+          c.leg2.wait = Math.round(leg2Wait); c._eta = eta; c._lastBus = lastBus;
+          c._missed = leg2Wait >= MAX_WAIT_MIN;
+        } else {
+          c._eta = Math.max(0, c._eta - (schedWait - lw));
+          c._wait = lw; c._live = true; delete c._liveOnly;
+        }
       }
     }
   }
-  // Live-only trips whose late bus live didn't confirm (or couldn't be asked).
-  for (let i = candidates.length; i--;) if (candidates[i]._liveOnly) candidates.splice(i, 1);
+  // Live-only trips whose late bus live didn't confirm (or couldn't be asked),
+  // and transfers whose late leg-1 bus misses the last connection.
+  for (let i = candidates.length; i--;) if (candidates[i]._liveOnly || candidates[i]._missed) candidates.splice(i, 1);
 
 
   // Redundant-transfer filter: if a single bus already makes the whole trip
@@ -1882,9 +1957,9 @@ export async function planTrips(origin, dest, {
 // back to detour-factored haversine (the planner's own no-network fallback).
 export function buildTripFromSpec(spec, {
   pathCache = _pathCache,
-  dayData = getActiveRoutes(),
-  settings = SETTINGS_DEFAULTS,
   nowMins = _schedNow(),
+  dayData = routesForDayOffset(dayOffsetOf(nowMins)),
+  settings = SETTINGS_DEFAULTS,
   arriveByMins = null,
   walkB = null,
   walkA = null,
@@ -1895,21 +1970,21 @@ export function buildTripFromSpec(spec, {
   const walkM = (pt, s) => haversine(pt.lat, pt.lng, +s.lat, +s.lng) * WALK_DETOUR_FACTOR;
 
   // Resolve each leg's path + stop indices + sorted schedule times.
-  const L = [];
+  const L = [], day = dayOffsetOf(nowMins), nextDayData = routesForDayOffset(day + 1);
   for (const lg of legs) {
     const pe = pathCache.find(pe => pe.path.displayRouteCode === lg.code
                                  && String(pe.path.direction) === String(lg.dir));
     if (!pe) return null;
     const st = pe.path.busStopList || [];
-    const bi = st.findIndex(s => String(s.stopId) === String(lg.board));
-    const ai = st.findIndex(s => String(s.stopId) === String(lg.alight));
-    if (bi < 0 || ai < 0 || ai <= bi) return null;
+    const { bi, ai } = legStopIdx(pe.path, lg.board, lg.alight);
+    if (bi < 0) return null;
     const entry = findSchedEntry(dayData, lg.code);
     // Only trips that call at both of this leg's stops; none of them means no bus.
-    const trips = entry ? schedTripsForPath(entry, pe.path, pathCache) : [];
+    const trips = entry ? schedTripsForPath(entry, pe.path, pathCache, day) : [];
     const times = _tripMinsAt(trips, bi, ai);
     if (trips.length && !times.length) return null;
-    L.push({ p: pe.path, route: pe.route, st, bi, ai, times });
+    const nextTimes = () => _tripMinsAt(schedTripsForPath(findSchedEntry(nextDayData, lg.code), pe.path, pathCache, day + 1), bi, ai);
+    L.push({ p: pe.path, route: pe.route, st, bi, ai, times, nextTimes });
   }
 
   const A = L[0];
@@ -1929,13 +2004,13 @@ export function buildTripFromSpec(spec, {
       eta = Math.round(arriveAt - leaveAt);
       timing = { _leaveAt: leaveAt, _arriveAt: arriveAt, _boardAt: busAtBoard };
     } else {
-      wait = _waitFromTimes(A.times, travelToBoard, earliestAtBoard);
+      wait = _waitFromTimes(A.times, travelToBoard, earliestAtBoard, A.nextTimes);
       if (wait >= MAX_WAIT_MIN) return null;
       eta = Math.round(walkMins(bw) + wait + ride + walkMins(aw));
     }
     return {
       isMultiLeg: false, path: A.p, route: A.route,
-      board: A.st[A.bi], alight: A.st[A.ai],
+      board: A.st[A.bi], alight: A.st[A.ai], boardIdx: A.bi, alightIdx: A.ai,
       walkB: Math.round(bw), walkA: Math.round(aw),
       sc: A.ai - A.bi, _wait: wait, _eta: eta,
       _maxWalk: Math.max(bw, aw), _longWalk: Math.max(bw, aw) > settings.walkRadius,
@@ -1968,10 +2043,10 @@ export function buildTripFromSpec(spec, {
     timing = { _leaveAt: leaveAt, _arriveAt: arriveAt, _boardAt: busAtBoard, _leg2BoardAt: busAtY };
     boardFrom = busAtBoard; yFrom = atY;
   } else {
-    leg1Wait = _waitFromTimes(A.times, travelToBoard, earliestAtBoard);
+    leg1Wait = _waitFromTimes(A.times, travelToBoard, earliestAtBoard, A.nextTimes);
     if (leg1Wait >= MAX_WAIT_MIN) return null;
     yFrom = nowMins + walkMins(bw) + leg1Wait + ride1 + walkMins(t);
-    leg2Wait = _waitFromTimes(B.times, travelToY, yFrom);
+    leg2Wait = _waitFromTimes(B.times, travelToY, yFrom, B.nextTimes);
     if (leg2Wait >= MAX_WAIT_MIN) return null;
     eta = Math.round(walkMins(bw) + leg1Wait + ride1 + walkMins(t) + leg2Wait + ride2 + walkMins(aw));
   }
@@ -1981,12 +2056,12 @@ export function buildTripFromSpec(spec, {
     _lastBus: _isLastSefer(A.times, travelToBoard, boardFrom) || _isLastSefer(B.times, travelToY, yFrom),
     ...timing,
     leg1: {
-      path: A.p, route: A.route, board: A.st[A.bi], alight: X,
+      path: A.p, route: A.route, board: A.st[A.bi], alight: X, boardIdx: A.bi, alightIdx: A.ai,
       walkB: Math.round(bw), sc: A.ai - A.bi, wait: leg1Wait,
       ride: Math.round(ride1),
     },
     leg2: {
-      path: B.p, route: B.route, board: Y, alight: B.st[B.ai],
+      path: B.p, route: B.route, board: Y, alight: B.st[B.ai], boardIdx: B.bi, alightIdx: B.ai,
       walkA: Math.round(aw), sc: B.ai - B.bi, wait: Math.round(leg2Wait),
       ride: Math.round(ride2),
       transferWalkM: Math.round(t), transferWalkMins: Math.max(0, Math.round(walkMins(t))),
@@ -2011,23 +2086,31 @@ export async function _walkMatrix(sources, targets) {
 //    the planner's). origin/dest are {lat,lng}. Pure → unit-tested. ──
 // walkSpeedMpm is the only impurity here (it lives in ui's localStorage-backed
 // SETTINGS), so it's injected and defaulted to the shipped default.
+// Changing buses without a walk GPS can tell (the same stop, or one within
+// GUIDED_ARRIVE_M, as across the road) is no step of its own: you would be
+// there on entering it, and it would never advance. The WAIT for the next bus
+// carries it instead, as `transfer`: { fromStop, toStop, sameStop, walkMins }.
 export function buildGuidedSteps(m, origin, dest, { walkSpeedMpm = SETTINGS_DEFAULTS.walkSpeedMpm } = {}) {
   const wMins = meters => Math.max(1, Math.round(meters / walkSpeedMpm));
   const P = s => ({ lat: parseFloat(s.lat), lng: parseFloat(s.lng) });
-  const rideOf = (stops, bId, aId) => {
-    const bi = stops.findIndex(s => s.stopId === bId), ai = stops.findIndex(s => s.stopId === aId);
-    return (bi >= 0 && ai >= 0) ? Math.round(_rideMins(stops, bi, ai)) : 0;
-  };
-  const legs = m.isMultiLeg ? [m.leg1, m.leg2] : [{ path: m.path, route: m.route, board: m.board, alight: m.alight, walkB: m.walkB, walkA: m.walkA, ride: rideOf(m.path.busStopList || [], m.board.stopId, m.alight.stopId) || Math.round((m.sc || 0) * MINS_PER_STOP) }];
+  const idxOf = L => L.boardIdx >= 0 ? { bi: L.boardIdx, ai: L.alightIdx } : legStopIdx(L.path, L.board.stopId, L.alight.stopId);
+  const rideOf = L => { const { bi, ai } = idxOf(L); return bi >= 0 ? Math.round(_rideMins(L.path.busStopList, bi, ai)) : 0; };
+  const legs = m.isMultiLeg ? [m.leg1, m.leg2] : [{ path: m.path, route: m.route, board: m.board, alight: m.alight, boardIdx: m.boardIdx, alightIdx: m.alightIdx, walkB: m.walkB, walkA: m.walkA, ride: rideOf(m) || Math.round((m.sc || 0) * MINS_PER_STOP) }];
   const steps = [];
   steps.push({ type: 'WALK', from: origin, to: P(legs[0].board), toStop: legs[0].board, walkMins: wMins(legs[0].walkB) });
+  let transfer = null;
   for (let li = 0; li < legs.length; li++) {
     const L0 = legs[li];
-    const stops = L0.path.busStopList || [];
-    steps.push({ type: 'WAIT', path: L0.path, route: L0.route, stops, boardId: L0.board.stopId, alightId: L0.alight.stopId, boardStop: L0.board });
-    steps.push({ type: 'RIDE', path: L0.path, route: L0.route, stops, boardId: L0.board.stopId, alightId: L0.alight.stopId, boardStop: L0.board, alightStop: L0.alight, rideMins: (L0.ride ?? rideOf(stops, L0.board.stopId, L0.alight.stopId)) });
+    const stops = L0.path.busStopList || [], { bi: boardIdx, ai: alightIdx } = idxOf(L0);
+    steps.push({ type: 'WAIT', path: L0.path, route: L0.route, stops, boardId: L0.board.stopId, alightId: L0.alight.stopId, boardIdx, alightIdx, boardStop: L0.board, ...(transfer && { transfer }) });
+    steps.push({ type: 'RIDE', path: L0.path, route: L0.route, stops, boardId: L0.board.stopId, alightId: L0.alight.stopId, boardIdx, alightIdx, boardStop: L0.board, alightStop: L0.alight, rideMins: (L0.ride ?? rideOf(L0)) });
     const nextLeg = legs[li + 1];
-    if (nextLeg) steps.push({ type: 'TRANSFER', from: P(L0.alight), to: P(nextLeg.board), fromStop: L0.alight, toStop: nextLeg.board, sameStop: (nextLeg.transferWalkM || 0) === 0, walkMins: nextLeg.transferWalkMins || 0 });
+    if (!nextLeg) continue;
+    transfer = { fromStop: L0.alight, toStop: nextLeg.board, sameStop: (nextLeg.transferWalkM || 0) === 0, walkMins: nextLeg.transferWalkMins || 0 };
+    if (!withinM(P(L0.alight), nextLeg.board, GUIDED_ARRIVE_M)) {
+      steps.push({ type: 'TRANSFER', from: P(L0.alight), to: P(nextLeg.board), ...transfer });
+      transfer = null;
+    }
   }
   const lastLeg = legs[legs.length - 1];
   steps.push({ type: 'WALK', from: P(lastLeg.alight), to: dest, fromStop: lastLeg.alight, walkMins: wMins(lastLeg.walkA) });

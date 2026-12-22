@@ -39,7 +39,7 @@ import {
   schedCodeNorm, findSchedEntry, pickSchedDir, schedTimesForPath,
   planTrips as corePlanTrips, buildGuidedSteps,
   haversine, _travelToStopMins, _rideMins, _waitFromTimes, _isLastSefer,
-  withinM, movedPast,
+  withinM, movedPast, guidedStepMet,
   MINS_PER_STOP, MAX_WAIT_MIN, TRANSFER_WALK_MAX_M, TRANSFER_PENALTY_MIN,
   WALK_RELAX_MULT, MAX_NEAR_STOPS, TRANSFER_ETA_TOLERANCE_MIN,
   TRANSFER_CROSS_ROAD_M, WALK_DETOUR_FACTOR,
@@ -353,16 +353,47 @@ function testGuidedHelpers() {
   eq('WAIT boards the board stop', ds[1].boardId, board.stopId);
   eq('RIDE alights the alight stop', ds[2].alightId, alight.stopId);
 
-  // Multi-leg: WALK, WAIT, RIDE, TRANSFER, WAIT, RIDE, WALK, ARRIVED
+  // Multi-leg at one stop: WALK, WAIT, RIDE, WAIT (told to change), RIDE, WALK, ARRIVED
   const ml = {
     isMultiLeg: true, _eta: 30,
     leg1: { path: pe.path, route: pe.route, board: st[0], alight: st[2], walkB: 200, sc: 2, wait: 5, ride: 4, buses: [] },
     leg2: { path: pe.path, route: pe.route, board: st[2], alight: st[5], walkA: 100, sc: 3, wait: 6, ride: 5, buses: [], transferWalkM: 0, transferWalkMins: 0 },
   };
   const ms = buildGuidedStepsSync(ml, O, D);
-  eq('multi-leg → 8 steps', ms.length, 8);
-  eq('multi-leg step types', ms.map(s => s.type).join(','), 'WALK,WAIT,RIDE,TRANSFER,WAIT,RIDE,WALK,ARRIVED');
-  check('same-stop transfer flagged', ms[3].sameStop === true);
+  eq('same-stop transfer → no step of its own', ms.map(s => s.type).join(','), 'WALK,WAIT,RIDE,WAIT,RIDE,WALK,ARRIVED');
+  check('the second WAIT says to change buses', ms[3].transfer?.sameStop === true && ms[3].transfer.fromStop === st[2] && ms[3].transfer.toStop === st[2]);
+  check('the first WAIT does not', ms[1].transfer === undefined);
+
+  // Follow a rider through a whole transfer trip with the UI's auto-advance: a
+  // step is armed unless its condition already holds on entry (a fix outside
+  // arms it), and advances when the condition holds while armed. A fix every 20 m.
+  const line = (code, rows) => ({ displayRouteCode: code, direction: '0', busStopList: rows.map(([lat, lng], i) => ({ stopId: code + i, stopName: code + i, seq: String(i + 1), lat: String(lat), lng: String(lng) })) });
+  const follow = (offM) => {
+    const A = line('GA', [[40.100, 26.40], [40.105, 26.40], [40.110, 26.40], [40.115, 26.40]]), east = 26.40 + offM / (111320 * Math.cos(40.11 * Math.PI / 180));
+    const B = line('GB', [[40.110, east], [40.110, east + 0.006], [40.110, east + 0.012]]);
+    if (!offM) B.busStopList[0] = { ...A.busStopList[2] };
+    const [a, b] = [A.busStopList, B.busStopList], from = { lat: 40.098, lng: 26.40 }, to = { lat: 40.112, lng: +b[2].lng };
+    const steps = buildGuidedStepsSync({ isMultiLeg: true, leg1: { path: A, route: {}, board: a[0], alight: a[2], walkB: 300, sc: 2, ride: 4 },
+      leg2: { path: B, route: {}, board: b[0], alight: b[2], walkA: 300, sc: 2, ride: 4, transferWalkM: offM, transferWalkMins: Math.round(offM / 72) } }, from, to);
+    let idx = 0, armed = true;
+    const enter = pos => { armed = !guidedStepMet(steps[idx], pos); };
+    const fix = pos => { const met = guidedStepMet(steps[idx], pos); if (!met) armed = true; else if (armed) { idx++; enter(pos); } };
+    const seen = [];
+    const route = [from, a[0], a[1], a[2], b[0], b[1], b[2], to].map(p => ({ lat: +p.lat, lng: +p.lng }));
+    enter(from);
+    for (let i = 1; i < route.length; i++) {
+      const p = route[i - 1], q = route[i], n = Math.max(1, Math.ceil(haversine(p.lat, p.lng, q.lat, q.lng) / 20));
+      for (let k = 1; k <= n; k++) fix({ lat: p.lat + (q.lat - p.lat) * k / n, lng: p.lng + (q.lng - p.lng) * k / n });
+      seen.push(steps[idx].type);
+    }
+    return { types: steps.map(s => s.type).join(','), seen: seen.join(',') };
+  };
+  // Where the rider stands on reaching: board, next stop, transfer stop, bus 2's stop, its next stop, alight, destination.
+  const same = follow(0), near = follow(25), walk = follow(150);
+  eq('same-stop transfer advances by itself to the end', same.seen, 'WAIT,RIDE,WAIT,WAIT,RIDE,WALK,ARRIVED');
+  eq('a hop across the road (25 m) too', near.seen, 'WAIT,RIDE,WAIT,WAIT,RIDE,WALK,ARRIVED');
+  eq('a transfer with a walk keeps its own step', walk.types, 'WALK,WAIT,RIDE,TRANSFER,WAIT,RIDE,WALK,ARRIVED');
+  eq('and advances as well', walk.seen, 'WAIT,RIDE,TRANSFER,WAIT,RIDE,WALK,ARRIVED');
 
   // withinM: at the stop = within; ~1 km away = not.
   const sLat = parseFloat(board.lat), sLng = parseFloat(board.lng);

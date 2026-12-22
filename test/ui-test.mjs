@@ -65,13 +65,15 @@ const BASE = `http://localhost:${server.address().port}/`;
 
 // ── Browser ─────────────────────────────────────────────────────────────────
 const profile = mkdtempSync(join(tmpdir(), 'ui-test-'));
-const DBG = 20000 + Math.floor(Math.random() * 20000);
-spawn(BROWSER, ['--headless=new', '--remote-debugging-port=' + DBG, '--user-data-dir=' + profile, '--no-first-run',
+const browser = spawn(BROWSER, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run',
   '--no-default-browser-check', '--disable-gpu', '--window-size=420,850', '--lang=en', 'about:blank'], { stdio: 'ignore' });
-const api = (path, opts) => fetch(`http://127.0.0.1:${DBG}/json/${path}`, opts);
+// The browser picks a free port and writes it to its profile.
+const api = (path, opts) => fetch(`http://127.0.0.1:${readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]}/json/${path}`, opts);
 let version = null;
-for (let i = 0; i < 240 && !version; i++) version = await api('version').then(r => r.json()).catch(() => sleep(250));
-if (!version) { console.log('ui-test: the browser did not start'); process.exit(1); }
+for (let i = 0; i < 480 && !version; i++) {
+  try { version = await (await api('version')).json(); } catch { await sleep(250); }
+}
+if (!version) { console.log('ui-test: the browser did not start'); browser.kill(); process.exit(1); }
 
 async function socket(url) {
   const ws = new WebSocket(url), waiting = new Map(), on = {};
@@ -258,10 +260,8 @@ test('timers', 'stop refresh and tracker timers end with their view', { date: '2
     E('openStopOnMap')(st[5].stopId); o.open = on();
     E('setMode')('origin'); o.left = on();
     E('showSingleStopOnMap')(st[5].stopId);
-    const F = window.fetch;
-    window.fetch = (u, x) => String(u).includes('/data/') ? F(u, x) : new Promise((_, j) => setTimeout(() => j(new Error('slow')), 1000));
     const first = E('trackRoute')('Ç3'); o.tracking = on();
-    await H.wait(200); E('closeTrackPanel')(); await first;
+    E('closeTrackPanel')(); await first;   // closed before its first answer
     o.closed = !!E('trackTimer');
     await E('trackRoute')('Ç3'); o.kept = !!E('trackTimer'); E('closeTrackPanel')();
     return o;

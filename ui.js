@@ -3545,7 +3545,7 @@ function drawGuidedStep(step) {
     add(L.marker(p, { icon: mkStopIcon('#2563eb', 15) }).bindTooltip(ic('stop') + esc(step.boardStop.stopName), { permanent: true, direction: 'top', offset: [0, -10] }));
     fit([p]);
   } else if (step.type === 'RIDE') {
-    const slice = routeSliceCoords(step.path.pointList || [], step.boardStop, step.alightStop);
+    const slice = routeSliceCoords(step.path, step.boardIdx, step.alightIdx);
     if (slice.length > 1) add(L.polyline(slice, { color: '#f59e0b', weight: 6, opacity: .95 }));
     const bp = C(step.boardStop), ap = C(step.alightStop);
     // Intermediate stops along the ride (board → alight), like the planner shows.

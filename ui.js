@@ -1930,7 +1930,7 @@ async function loadPlannerStops() {
   const _stopRadius = z => Math.max(5, z - 9); // grows with zoom: z13=5, z14=6, z16=8...
   for(const s of allStops.values()) {
     const c = L.circleMarker([s.lat,s.lng],{radius:_stopRadius(13),color:'#4a7dc0',fillColor:'#4a7dc0',fillOpacity:.8,weight:1,bubblingMouseEvents:false})
-      .bindTooltip(s.stopName,{direction:'top',offset:[0,-4]})
+      .bindTooltip(esc(s.stopName),{direction:'top',offset:[0,-4]})
       // A stop tap shows that stop (name, approaching buses) in every mode; its
       // panel's "Buraya git" / "Buradan" pick it. Empty-map taps still pick points.
       .on('click', () => {
@@ -2608,7 +2608,7 @@ function selectPlannerMatch(m, fitMap = true){
   for(const s of tripStops){
     const isB=s.stopId===m.board.stopId, isA=s.stopId===m.alight.stopId;
     drawnLayers.push(L.marker([parseFloat(s.lat),parseFloat(s.lng)],{icon:mkStopIcon(isB?'#2563eb':isA?'#16a34a':'#'+ROUTE_COLOR,isB||isA?14:9),zIndexOffset:isB||isA?500:200})
-      .bindTooltip((isB?'<span class="tt-board">'+ic('bus')+'</span>':isA?'<span class="tt-alight">'+ic('flag')+'</span>':'')+s.stopName,{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
+      .bindTooltip((isB?'<span class="tt-board">'+ic('bus')+'</span>':isA?'<span class="tt-alight">'+ic('flag')+'</span>':'')+esc(s.stopName),{permanent:isB||isA,direction:'top',offset:[0,isB||isA?-10:-5]})
       .on('click', () => openStopOnMap(s.stopId))
       .addTo(window._map));
   }
@@ -2665,7 +2665,7 @@ function _selectMultiLeg(m, fitMap, drawWalk) {
       drawnLayers.push(L.marker([parseFloat(s.lat), parseFloat(s.lng)], {
         icon: mkStopIcon(color, isB || isA ? 14 : 9),
         zIndexOffset: isB || isA ? 500 : 200,
-      }).bindTooltip(prefix + s.stopName, { permanent: isB || isA, direction: 'top', offset: [0, isB||isA ? -10 : -5] })
+      }).bindTooltip(prefix + esc(s.stopName), { permanent: isB || isA, direction: 'top', offset: [0, isB||isA ? -10 : -5] })
         .on('click', () => openStopOnMap(s.stopId))
         .addTo(window._map));
     }
@@ -2884,7 +2884,7 @@ async function selectTrackPath(idx, refreshOnly = false, fresh = false) {
     for (const s of (pe.path.busStopList || [])) {
       drawnLayers.push(
         L.marker([parseFloat(s.lat), parseFloat(s.lng)], { icon: mkStopIcon('#'+hex, 9), zIndexOffset: 200 })
-          .bindTooltip(s.stopName, { direction: 'top', offset: [0, -5] })
+          .bindTooltip(esc(s.stopName), { direction: 'top', offset: [0, -5] })
           .on('click', () => openStopOnMap(s.stopId))
           .addTo(window._map));
     }
@@ -3921,7 +3921,7 @@ function renderNearbyList(stops){
     const routes=stopToRoutes.get(s.stopId)||[];
     const rn=[...new Set(routes.map(r=>r.routeCode))].join(', ')||'—';
     const div=document.createElement('div');div.className='nearby-stop';div.dataset.stopId=s.stopId;
-    div.innerHTML='<div class="ns-header"><span class="ns-dist">'+s.meters+'m</span><div><div class="ns-name">'+esc(s.stopName)+' <span class="ns-id">#'+s.stopId+'</span></div><div class="ns-tags">'+rn+'</div></div></div>'
+    div.innerHTML='<div class="ns-header"><span class="ns-dist">'+s.meters+'m</span><div><div class="ns-name">'+esc(s.stopName)+' <span class="ns-id">#'+s.stopId+'</span></div><div class="ns-tags">'+esc(rn)+'</div></div></div>'
       +'<div class="ns-body" id="sb-'+s.stopId+'">'
       +  '<div class="ns-actions">'
       +    '<button class="ns-view-btn ns-go-btn" onclick="event.stopPropagation();useStopAs(\''+s.stopId+'\',\'dest\')">'+ic('flag','sm')+t('goToStop')+'</button>'
@@ -3943,7 +3943,7 @@ function openStop(stopId,silent){
   if(s){
     clearSingleStopMarker();
     _singleStopMarker=L.marker([s.lat,s.lng],{icon:mkStopIcon('#f59e0b',14),zIndexOffset:1500})
-      .bindTooltip(s.stopName,{permanent:true,direction:'top',offset:[0,-10]})
+      .bindTooltip(esc(s.stopName),{permanent:true,direction:'top',offset:[0,-10]})
       .addTo(window._map);
   }
   if(!silent){const b=document.querySelector('#sb-'+stopId+' .ns-buses');if(b)b.innerHTML='<span class="loading-spin"></span>'+t('loadingShort');}

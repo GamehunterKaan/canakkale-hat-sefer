@@ -92,10 +92,11 @@ function countUpcoming(times) {
 }
 
 // ── Schedule tab ──────────────────────────────────────────────────────────────
-let schedTab = null;          // currently displayed schedule id
 let schedTodayId = null, schedTodayRoutes = {}; // today's tab — the one whose cards track what's still running
+let schedDayYmd = null;       // the service day the tabs were rendered for
+let schedPickedTab = null;    // the tab the user opened, null = today's
+let schedLoadFailed = false;  // no timetable could be loaded: retried by retryFailedLoads
 function switchSchedTab(sid) {
-  schedTab = sid;
   document.querySelectorAll('.s-tab-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.sid === sid);
   });
@@ -254,11 +255,7 @@ async function refreshScheduleInBackground(shownFetchedAt) {
   if (!(data.fetchedAt > (shownFetchedAt || 0))) return; // nothing newer
   applyScheduleData(data);
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}
-  if (document.getElementById('schedTabs')?.children.length) {
-    const keep = schedTab;
-    renderSchedule();
-    if (keep && document.getElementById('routes-' + keep)) switchSchedTab(keep);
-  }
+  if (document.getElementById('schedTabs')?.children.length || schedLoadFailed) rerenderSchedule();
   renderScheduleHealth();
   applyDeepLink();
 }
@@ -272,6 +269,12 @@ function setSchedProgress(pct, msg, isError) {
 }
 
 // ── Render schedule ───────────────────────────────────────────────────────────
+// Render again, keeping the tab the user opened (today's tab follows the day).
+function rerenderSchedule() {
+  const keep = schedPickedTab;
+  renderSchedule();
+  if (keep && document.getElementById('routes-' + keep)) switchSchedTab(keep);
+}
 function renderSchedule() {
   renderScheduleHealth();
   if (!getSchedule()?.schedules?.length) {
@@ -280,8 +283,11 @@ function renderSchedule() {
   }
 
   document.getElementById('schedLoading').style.display = 'none';
+  schedLoadFailed = false;
 
-  const active = scheduleForDay(getSchedule().schedules, todayParts());
+  const today = todayParts();
+  const active = scheduleForDay(getSchedule().schedules, today);
+  schedDayYmd = today.ymd;
   const activeId = active?.id;
   schedTodayId = activeId; schedTodayRoutes = active?.routes || {};
   const tabRow   = document.getElementById('schedTabs');
@@ -301,7 +307,7 @@ function renderSchedule() {
     btn.className   = 's-tab-btn';
     btn.dataset.sid = s.id;
     btn.textContent = schedDayLabel(s.label) || s.id;
-    btn.onclick     = () => switchSchedTab(s.id);
+    btn.onclick     = () => { schedPickedTab = s.id === schedTodayId ? null : s.id; switchSchedTab(s.id); };
     tabRow.appendChild(btn);
 
     const panel = document.createElement('div');
@@ -470,9 +476,9 @@ function renderRouteCards(routeMap, panelId, isToday, notes = {}) {
 
 function highlightNextTimes() {
   const nowMins = schedNowMins();
-  // Only highlight chips in the currently-visible tab
+  // Only today's tab, while it is open: another day's departures are neither past nor next
   const visible = document.querySelector('.sched-content.visible');
-  if (!visible) return;
+  if (!visible || visible.id !== 'routes-' + schedTodayId) return;
   visible.querySelectorAll('.time-chip').forEach(chip => {
     const [h, m] = chip.dataset.time.split(':').map(Number);
     const mins   = h < 4 ? h * 60 + m + 1440 : h * 60 + m;
@@ -484,7 +490,7 @@ function highlightNextTimes() {
     const next = upcoming.find(c => parseInt(c.dataset.time) >= 4) || upcoming[0];
     if (next) next.classList.add('next');
   });
-  if (visible.id === 'routes-' + schedTodayId) updateTodayCards(visible);
+  updateTodayCards(visible);
 }
 
 // Today's card headers: runs left, or — once every departure has left — whether
@@ -536,6 +542,7 @@ async function refreshSchedule() {
     renderSchedule();
   } catch(e) {
     setSchedProgress(100, t('schedError',{err:e.message}), true);
+    schedLoadFailed = true;
     if (getSchedule()) renderSchedule();
   }
 }
@@ -554,24 +561,30 @@ setTimeout(async () => {
     applyDeepLink();
   } catch(e) {
     setSchedProgress(100, t('schedLoadFail',{err:e.message}), true);
+    schedLoadFailed = true;
   }
 }, 0);
 
-setInterval(highlightNextTimes, 60000);
+// Every minute and on return to the app: move the past/next marks on, and when
+// the service day has changed (at 04:00, todayParts) render the new day.
+function scheduleTick() {
+  if (schedDayYmd && schedDayYmd !== todayParts().ymd) rerenderSchedule();
+  else highlightNextTimes();
+}
+setInterval(scheduleTick, 60000);
+
+// A first load that failed is tried again when the network or the user is back.
+async function retryFailedLoads() {
+  if (stopsLoadFailed) loadPlannerStops();
+  if (!schedLoadFailed) return;
+  schedLoadFailed = false;
+  await refreshSchedule();
+  if (getSchedule()) applyDeepLink();
+}
+window.addEventListener('online', retryFailedLoads);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { retryFailedLoads(); scheduleTick(); } });
 
 setInterval(() => { if (!document.hidden) loadScheduleStatus(); }, 5 * 60000);
-
-// Auto-refresh at midnight each day
-function scheduleMidnightRefresh() {
-  const now  = new Date();
-  const next = new Date(now);
-  next.setHours(24, 0, 10, 0); // 00:00:10 tomorrow (10s past midnight for safety)
-  setTimeout(async () => {
-    await refreshSchedule();
-    scheduleMidnightRefresh(); // set up the next night
-  }, next - now);
-}
-scheduleMidnightRefresh();
 
 function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
@@ -618,7 +631,7 @@ function applyStaticI18n() {
 }
 // Re-render whatever is on screen so a language switch takes effect immediately.
 function refreshActiveI18n() {
-  try { if (getSchedule()) renderSchedule(); } catch {}
+  try { if (getSchedule()) rerenderSchedule(); } catch {}
   try { if (currentMatches && currentMatches.length) renderPlannerResults(currentMatches); } catch {}
   try { if (tripMatch) showTripDetail(tripMatch, false, true); } catch {}
   // Planner guide (shown before any plan): re-render it for the current pick mode.
@@ -1864,6 +1877,12 @@ async function initPlanner() {
   // as the map exists. No toggle; it quietly tracks them as they walk to a stop.
   startLiveLocation();
 
+  await loadPlannerStops();
+}
+
+let stopsLoadFailed = false;   // retried by retryFailedLoads
+async function loadPlannerStops() {
+  stopsLoadFailed = false;
   // ── Load stops.json (pre-built by GitHub Actions) ────────────────────────────
   try {
     const r = await fetch('./data/stops.json');
@@ -1883,6 +1902,7 @@ async function initPlanner() {
     }
   } catch (e) {
     setHint(t('stopDataFailed',{err:e.message}), true);
+    stopsLoadFailed = true;
     return;
   }
   // Recorded segment times sharpen ETAs on the routes they were validated on.
@@ -1935,6 +1955,7 @@ async function initPlanner() {
   // must not reset them to the "pick a start point" step.
   if (mode !== 'stops') setMode(mode);
   renderBookmarksBar();
+  if (document.getElementById('scr-stops')?.classList.contains('active')) renderStopsList();
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(pos => {
       // Auto-fill only an EMPTY origin. The callback resolves async, after

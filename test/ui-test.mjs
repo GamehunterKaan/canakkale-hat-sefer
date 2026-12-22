@@ -11,7 +11,7 @@
 // no live buses.
 
 import http from 'node:http';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join } from 'node:path';
@@ -64,7 +64,8 @@ await new Promise(r => server.listen(0, '127.0.0.1', r));
 const BASE = `http://localhost:${server.address().port}/`;
 
 // ── Browser ─────────────────────────────────────────────────────────────────
-const profile = mkdtempSync(join(tmpdir(), 'ui-test-'));
+// One profile, reused by every run; each case starts with empty site data.
+const profile = join(tmpdir(), '17hatsefer-ui-test');
 const browser = spawn(BROWSER, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run',
   '--no-default-browser-check', '--disable-gpu', '--window-size=420,850', '--lang=en', 'about:blank'], { stdio: 'ignore' });
 // The browser picks a free port and writes it to its profile.
@@ -209,7 +210,7 @@ test('clock', 'a chosen time stays put', { date: '2026-12-22T15:00:00+03:00' }, 
     o.chips = H.$$('.dep-chip').map(c => c.textContent);
     o.at1500 = [H.clock(), shared()];
     H.pass(10); o.at1510 = [H.clock(), shared()];
-    H.pass(210); E('expirePlanClock')(); o.at1840 = [H.clock(), shared(), E('planningAhead()')];
+    H.pass(210); E('planClockTick')(); o.at1840 = [H.clock(), shared(), E('planningAhead()')];
     E('setPlanOffset')(30); o.preset = shared();
     return o;
   });
@@ -218,6 +219,96 @@ test('clock', 'a chosen time stays put', { date: '2026-12-22T15:00:00+03:00' }, 
   ck('once it has passed the plan is for now', r.at1840.join() === 'Now,18:40,false', r);
   ck('a preset stays relative', r.preset === '19:10', r);
   ck('departure chips start at the chosen time', r.chips.length === 5 && r.chips[0] >= '18:30' && r.chips[0] < '20:30', r.chips);
+});
+
+test('tomorrow', 'a time past today is planned on tomorrow’s timetable', { date: '2026-12-18T20:00:00+03:00' }, async p => {
+  const r = await p.run(async () => {
+    const st = H.path('Ç10').busStopList, o = {};
+    const codes = () => E('currentMatches').flatMap(m => m.isMultiLeg ? [m.leg1, m.leg2] : [m]).map(l => l.path.displayRouteCode);
+    const weekend = E('getSchedule()').schedules.find(s => s.kind === 'weekend').routes;
+    await H.plan(st[2], st[14]); o.friday = codes();
+    await H.customTime('09:00');
+    o.saturday = codes(); o.notRunning = o.saturday.filter(c => !weekend[c]);
+    o.clock = H.clock(); o.hint = H.$('#hint').textContent;
+    const m = E('currentMatches').find(m => !m.isMultiLeg);
+    if (m) {
+      E('showTripDetail')(m);
+      o.wait = H.$('.wait-sched').parentElement.innerText;
+      o.chips = H.$$('.dep-chip').map(c => c.textContent);
+      o.times = E('schedTripsForPath')(weekend[m.path.displayRouteCode], m.path).map(x => x.time);
+      o.totals = [H.$('#trip-total-value').textContent, m._eta];
+    }
+    H.pass(4 * 60 + 5); E('planClockTick')(); o.afterMidnight = H.clock();
+    await H.customTime('01:00'); o.tonight = [H.clock(), E('planDay()')];
+    return o;
+  });
+  ck('only lines that run on Saturday are offered', r.saturday.length > 0 && !r.notRunning.length, r);
+  ck('the button and the hint say tomorrow', r.clock === '09:00 (tomorrow)' && r.hint.includes('09:00 (tomorrow)'), r);
+  ck('the trip detail shows Saturday’s departures', r.wait && /Tomorrow/.test(r.wait) && r.chips.every(c => r.times.includes(c)), r);
+  ck('and adds up to the planner’s estimate', r.totals && Math.abs(parseInt(r.totals[0].slice(1)) - r.totals[1]) <= 2, r.totals);
+  ck('after midnight it is today', r.afterMidnight === '09:00', r);
+  ck('01:00 is still tonight’s service', r.tonight.join() === '01:00,0', r);
+});
+
+test('link', 'a shared trip for a passed time is tomorrow’s', { date: '2026-12-18T20:00:00+03:00' }, async p => {
+  const url = await p.run(async () => {
+    const st = H.path('Ç3').busStopList;
+    await H.plan(st[2], st[14]); await H.customTime('09:00');
+    return E('_tripShareUrl')(E('currentMatches').find(m => !m.isMultiLeg)).split('?')[1];
+  });
+  const q = await open({ date: '2026-12-18T20:00:00+03:00', url: '?' + url });
+  const r = await q.run(async () => {
+    await H.until(() => E('tripMatch'), 15000);
+    return { restored: !!E('tripMatch')?._restoredFromTripLink, clock: H.clock(), hint: H.$('#hint').textContent, day: E('planDay()') };
+  }).finally(() => q.close());
+  ck('restored on the next service day', r.restored && r.day === 1 && r.clock === '09:00 (tomorrow)' && /tomorrow/.test(r.hint), r);
+});
+
+test('timezone', 'the clock is Çanakkale’s, not the device’s', { date: '2026-12-22T15:00:00+03:00', tz: 'America/New_York' }, async p => {
+  const r = await p.run(async () => {
+    const st = H.path('Ç3').busStopList, o = {};
+    await H.plan(st[2], st[14]);
+    const m = E('currentMatches').find(m => !m.isMultiLeg);
+    o.shared = new URLSearchParams(E('_tripShareUrl')(m).split('?')[1]).get('t');
+    HTMLInputElement.prototype.showPicker = undefined;   // needs a real tap
+    E('openCustomTime')(); o.prefill = H.$('#custom-time-input').value;
+    await H.customTime('18:30'); o.offset = E('planOffset()');
+    E('showScreen')('schedule');
+    o.early = H.$$('#routes-weekday .time-chip.next').map(c => c.dataset.time).filter(t => t < '15:00' && t >= '04:00');
+    return o;
+  });
+  ck('sharing, prefill and offset use 15:00', r.shared === '15:00' && r.prefill === '15:00' && r.offset === 210, r);
+  ck('the timetable marks count from 15:00', !r.early.length, r);
+});
+
+test('loop', 'a line that calls at a stop twice', { date: '2026-12-22T12:00:00+03:00' }, async p => {
+  const r = await p.run(async () => {
+    const o = {};
+    // Any loop will do: ride from mid-route to the second call at the repeated stop.
+    for (const pe of E('getPathCache()')) {
+      const st = pe.path.busStopList, first = st.findIndex((s, i) => st.some((x, j) => j > i && x.stopId === s.stopId));
+      if (first < 0) continue;
+      const last = st.findLastIndex(s => s.stopId === st[first].stopId), from = first + 5;
+      if (last - from < 5) continue;
+      await H.plan(st[from], st[last]);
+      const m = E('currentMatches').find(m => !m.isMultiLeg && m.path === pe.path && m.alight.stopId === st[last].stopId);
+      if (!m) continue;
+      o.line = pe.path.displayRouteCode; o.idx = [m.boardIdx, m.alightIdx, last];
+      E('showTripDetail')(m);
+      o.detail = H.$('#results').innerText; o.stops = H.$$('.tl-item').length;
+      o.marks = [H.$$('.tl-badge.board').length, H.$$('.tl-badge.alight').length];
+      E('startGuidedTrip')(m);
+      const g = E('guided'); g.idx = g.steps.findIndex(s => s.type === 'RIDE'); E('guidedEnterStep')();
+      const { bi, ai } = E('_gRideIdx')(g.steps[g.idx]);
+      o.ride = [bi, ai]; o.guidedStops = H.$$('#guided-banner .tl-item').length;
+      break;
+    }
+    return o;
+  });
+  ck('a loop trip is offered', !!r.line, r);
+  ck('the detail knows its departure', r.line && !/999|unknown/.test(r.detail), r);
+  ck('it lists the stops from board to alight', r.stops === r.idx?.[1] - r.idx?.[0] + 1 && r.marks.join() === '1,1', r);
+  ck('the guided ride runs forward', r.ride?.[1] > r.ride?.[0] && r.guidedStops === r.stops, r);
 });
 
 test('reject', 'a planner error does not leave the spinner on', { date: '2026-12-22T15:00:00+03:00' }, async p => {
@@ -363,6 +454,5 @@ for (const c of cases) {
 // Ask the browser to close (killing it can leave its processes behind).
 await (await socket(version.webSocketDebuggerUrl)).cmd('Browser.close').catch(() => {});
 await sleep(1500);
-try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch {}
 console.log(`\n${fail ? '\x1b[31m' + fail + ' failed\x1b[0m, ' : ''}\x1b[32m${pass} passed\x1b[0m`);
 process.exit(fail ? 1 : 0);

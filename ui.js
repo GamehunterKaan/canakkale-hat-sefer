@@ -1777,6 +1777,7 @@ async function fetchWalkingRoute(a, b) {
     return res;
   })();
   _walkRouteCache.set(k, p);
+  p.catch(() => null).then(res => { if (!res) _walkRouteCache.delete(k); });   // a failure is asked again
   return p;
 }
 
@@ -1988,9 +1989,6 @@ function resetPlanner() {
   _msReset();
   // If user is in stops-browser mode, X just exits stops without clearing the plan
   if (mode === 'stops') {
-    if (stopRefreshTimer) { clearInterval(stopRefreshTimer); stopRefreshTimer = null; }
-    openStopId = null;
-    clearSingleStopMarker();
     document.getElementById('stopPanel').innerHTML = '';
     setMode(originStop && !destStop ? 'dest' : 'origin');
     return;
@@ -2197,6 +2195,7 @@ function setMode(m){
   mode=m;
   ['Origin','Dest'].forEach(n=>document.getElementById('btn'+n).classList.toggle('active',m===n.toLowerCase()));
   const isStop=m==='stops';
+  if(!isStop)leaveStopView();
   document.getElementById('results').style.display=isStop?'none':'';
   document.getElementById('stopPanel').style.display=isStop?'':'none';
   // Viewing a stop (like tracking a bus) hides the trip fields and toolbar;
@@ -2772,6 +2771,7 @@ let _trackGen      = 0;
 
 async function trackRoute(code, dir) {
   showScreen('planner');
+  leaveStopView();
   const results = document.getElementById('results');
   if (!getPathCache().length) {
     results.style.display = '';
@@ -2795,6 +2795,7 @@ async function trackRoute(code, dir) {
     results.innerHTML = '<div class="p-error">' + t('routeNotFound',{code:esc(code)}) + '</div>';
     return;
   }
+  const tracked = trackedPaths;   // replaced when the tracker closes or opens another line
   const want = dir == null ? -1 : trackedPaths.findIndex(pe => String(pe.path.direction) === String(dir));
   trackedPathIdx = want >= 0 ? want : 0;
   if (trackTimer) clearInterval(trackTimer);
@@ -2819,6 +2820,7 @@ async function trackRoute(code, dir) {
       if (i >= 0) await selectTrackPath(i);
     }
   }
+  if (trackedPaths !== tracked) return;
   trackTimer = setInterval(() => {
     if (!document.hidden && document.getElementById('scr-planner')?.classList.contains('active')) selectTrackPath(trackedPathIdx, true);
   }, LIVE_REFRESH_MS);
@@ -2982,8 +2984,12 @@ if ('serviceWorker' in navigator) {
       nw.addEventListener('statechange', () => { if (nw.state === 'installed' && navigator.serviceWorker.controller) promote(); });
     });
   }).catch(() => {});
-  let _reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (_reloaded) return; _reloaded = true; location.reload(); });
+  // The first worker taking control of a fresh page is no update: no reload.
+  let _controlled = !!navigator.serviceWorker.controller, _reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!_controlled) { _controlled = true; return; }
+    if (_reloaded) return; _reloaded = true; location.reload();
+  });
 }
 
 // ── Trip detail ───────────────────────────────────────────────────────────────
@@ -3482,8 +3488,8 @@ function guidedEnterStep() {
   guided._track = null;      // reset adaptive per-stop pace for the new step
   document.getElementById('guided-recenter')?.classList.remove('show');
   drawGuidedStep(step);      // clears the group, draws ONLY this segment
+  step._alerted = false;     // before the banner: it may already sound the alert
   guidedRenderBanner();
-  step._alerted = false;
   if (step.type === 'ARRIVED') { guidedAlert(); return; }
   if (step.type === 'WAIT' || step.type === 'RIDE') guidedTick();
   // Arm auto-advance only if we're NOT already inside this step's arrival zone,
@@ -3855,7 +3861,7 @@ async function guidedWakeLock() {
   try { if (navigator.wakeLock) guided.wakeLock = await navigator.wakeLock.request('screen'); } catch {}
 }
 document.addEventListener('visibilitychange', () => {
-  if (guided.active && document.visibilityState === 'visible' && !guided.wakeLock) guidedWakeLock();
+  if (guided.active && document.visibilityState === 'visible' && (!guided.wakeLock || guided.wakeLock.released)) guidedWakeLock();
 });
 // Back in the app: live positions refresh now, not at the next 15 s tick.
 document.addEventListener('visibilitychange', () => {
@@ -3880,23 +3886,32 @@ let _singleStopMarker = null;
 function clearSingleStopMarker() {
   if (_singleStopMarker && window._map) { window._map.removeLayer(_singleStopMarker); _singleStopMarker = null; }
 }
+// The open stop is refreshed only while it is on screen.
+function startStopRefresh() {
+  stopRefreshTimer = setInterval(() => {
+    if (openStopId && !document.hidden && document.getElementById('scr-planner')?.classList.contains('active')) openStop(openStopId, true);
+  }, 15000);
+}
+function leaveStopView() {
+  if (stopRefreshTimer) { clearInterval(stopRefreshTimer); stopRefreshTimer = null; }
+  openStopId = null;
+  clearSingleStopMarker();
+}
 function showSingleStopOnMap(stopId) {
   const s = allStops.get(stopId); if (!s) return;
-  if (stopRefreshTimer) clearInterval(stopRefreshTimer);
-  openStopId = null;
+  leaveStopView();
   setMode('stops');
   window._map.setView([s.lat, s.lng], Math.max(window._map.getZoom(), 17));
   renderNearbyList([{ ...s, meters: 0 }]);
   openStop(stopId);   // places the labelled marker
-  stopRefreshTimer = setInterval(() => { if (openStopId) openStop(openStopId, true); }, 15000);
+  startStopRefresh();
 }
 function showNearbyStops(lat,lng){
-  clearSingleStopMarker();
-  if(stopRefreshTimer)clearInterval(stopRefreshTimer);openStopId=null;
+  leaveStopView();
   const nearby=[...allStops.values()].map(s=>({...s,meters:Math.round(haversine(lat,lng,s.lat,s.lng))})).sort((a,b)=>a.meters-b.meters).slice(0,5);
   setHint(t('nearbyCount',{name:(nearby[0]?.stopName||'?'),n:nearby.length}));
   renderNearbyList(nearby);if(nearby[0])openStop(nearby[0].stopId);
-  stopRefreshTimer=setInterval(()=>{if(openStopId)openStop(openStopId,true);},15000);
+  startStopRefresh();
 }
 function renderNearbyList(stops){
   const panel=document.getElementById('stopPanel');

@@ -68,6 +68,7 @@ const BASE = `http://localhost:${server.address().port}/`;
 const profile = join(tmpdir(), '17hatsefer-ui-test');
 const browser = spawn(BROWSER, ['--headless=new', '--remote-debugging-port=0', '--user-data-dir=' + profile, '--no-first-run',
   '--no-default-browser-check', '--disable-gpu', '--window-size=420,850', '--lang=en', 'about:blank'], { stdio: 'ignore' });
+const exited = new Promise(r => browser.once('exit', r));
 // The browser picks a free port and writes it to its profile.
 const api = (path, opts) => fetch(`http://127.0.0.1:${readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]}/json/${path}`, opts);
 let version = null;
@@ -301,6 +302,18 @@ test('loop', 'a line that calls at a stop twice', { date: '2026-12-22T12:00:00+0
       const g = E('guided'); g.idx = g.steps.findIndex(s => s.type === 'RIDE'); E('guidedEnterStep')();
       const { bi, ai } = E('_gRideIdx')(g.steps[g.idx]);
       o.ride = [bi, ai]; o.guidedStops = H.$$('#guided-banner .tl-item').length;
+      // Every hop of every line, drawn as a ride: none may take in another pass of the road.
+      const L = window.L, len = pts => pts.reduce((d, x, i) => i ? d + L.latLng(pts[i - 1]).distanceTo(x) : 0, 0);
+      o.hops = 0; o.tours = [];
+      for (const { path } of E('getPathCache()')) path.busStopList.forEach((b, i, stops) => {
+        const a = stops[i + 1];
+        if (!a) return;
+        E('drawGuidedStep')({ type: 'RIDE', path, stops, boardId: b.stopId, alightId: a.stopId, boardIdx: i, alightIdx: i + 1, boardStop: b, alightStop: a });
+        const lines = []; window._map.eachLayer(l => { if (l.options?.color === '#f59e0b' && l.getLatLngs) lines.push(l.getLatLngs()); });
+        const line = Math.round(lines.reduce((d, l) => d + len(l), 0)), crow = Math.round(len([[+b.lat, +b.lng], [+a.lat, +a.lng]]));
+        o.hops++;
+        if (line > 4 * crow + 500) o.tours.push(path.displayRouteCode + ' ' + b.stopName + ' ' + crow + ' → ' + line);
+      });
       break;
     }
     return o;
@@ -308,6 +321,7 @@ test('loop', 'a line that calls at a stop twice', { date: '2026-12-22T12:00:00+0
   ck('a loop trip is offered', !!r.line, r);
   ck('the detail knows its departure', r.line && !/999|unknown/.test(r.detail), r);
   ck('it lists the stops from board to alight', r.stops === r.idx?.[1] - r.idx?.[0] + 1 && r.marks.join() === '1,1', r);
+  ck('no ride line takes in another pass of the road', r.hops > 500 && !r.tours.length, { hops: r.hops, tours: r.tours });
   ck('the guided ride runs forward', r.ride?.[1] > r.ride?.[0] && r.guidedStops === r.stops, r);
 });
 
@@ -477,8 +491,9 @@ for (const c of cases) {
   await page?.close().catch(() => {});
 }
 
-// Ask the browser to close (killing it can leave its processes behind).
+// Ask the browser to close (killing it can leave its processes behind), and wait:
+// the next run cannot start while this one still holds the profile.
 await (await socket(version.webSocketDebuggerUrl)).cmd('Browser.close').catch(() => {});
-await sleep(1500);
+await Promise.race([exited, sleep(15000)]);
 console.log(`\n${fail ? '\x1b[31m' + fail + ' failed\x1b[0m, ' : ''}\x1b[32m${pass} passed\x1b[0m`);
 process.exit(fail ? 1 : 0);

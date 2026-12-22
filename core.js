@@ -1283,33 +1283,16 @@ export function movedPast(pos, boardStop, nextStop, m) {
 }
 
 // The board→alight PORTION of a route's road shape (not the whole line), as
-// [lat, lng] points: routeSliceCoords(path, boardIdx, alightIdx), cut where the
-// two stops sit along the shape. The older form, (pointList, board, alight)
-// with stops, cuts at the points nearest them, which on a looping shape can
-// belong to another pass.
-export function routeSliceCoords(pointList, board, alight) {
-  if (pointList && !Array.isArray(pointList)) {
-    const { pts, cum, stopAlong } = _shape(pointList), from = stopAlong[board], to = stopAlong[alight];
-    if (!(from <= to)) return [];
-    const at = d => {
-      const i = Math.max(1, cum.findIndex(c => c >= d)), t = (d - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
-      return [0, 1].map(k => pts[i - 1][k] + (pts[i][k] - pts[i - 1][k]) * t);
-    };
-    return [at(from), ...pts.filter((_, i) => cum[i] > from && cum[i] < to), at(to)];
-  }
-  if (!pointList || !pointList.length || !board || !alight) return [];
-  const near = (lat, lng) => {
-    let bi = 0, bd = Infinity;
-    for (let i = 0; i < pointList.length; i++) {
-      const d = haversine(lat, lng, parseFloat(pointList[i].lat), parseFloat(pointList[i].lng));
-      if (d < bd) { bd = d; bi = i; }
-    }
-    return bi;
+// [lat, lng] points: cut where the two stops sit along the shape.
+export function routeSliceCoords(path, boardIdx, alightIdx) {
+  if (!path) return [];
+  const { pts, cum, stopAlong } = _shape(path), from = stopAlong[boardIdx], to = stopAlong[alightIdx];
+  if (!(from <= to)) return [];
+  const at = d => {
+    const i = Math.max(1, cum.findIndex(c => c >= d)), t = (d - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+    return [0, 1].map(k => pts[i - 1][k] + (pts[i][k] - pts[i - 1][k]) * t);
   };
-  let i1 = near(parseFloat(board.lat), parseFloat(board.lng));
-  let i2 = near(parseFloat(alight.lat), parseFloat(alight.lng));
-  if (i1 > i2) { const t = i1; i1 = i2; i2 = t; }
-  return pointList.slice(i1, i2 + 1).map(p => [parseFloat(p.lat), parseFloat(p.lng)]);
+  return [at(from), ...pts.filter((_, i) => cum[i] > from && cum[i] < to), at(to)];
 }
 
 // Is the current step's arrival condition satisfied at this position?

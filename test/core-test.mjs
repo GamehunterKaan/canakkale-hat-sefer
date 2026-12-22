@@ -851,8 +851,6 @@ console.log('\n── route slices on a looping shape ──\n');
   ck('it starts and ends at the stops', core.haversine(...ride[0], 40.112, up) < 35 && core.haversine(...ride[ride.length - 1], 40.112, down) < 35, JSON.stringify(ride));
   ck('a hop with no shape point inside is still a line', core.routeSliceCoords(LOOP, 1, 2).length >= 2);
   ck('nothing to draw against the direction or without stops', !core.routeSliceCoords(LOOP, 4, 1).length && !core.routeSliceCoords(LOOP, -1, 2).length && !core.routeSliceCoords(null, 0, 1).length);
-  const old = core.routeSliceCoords(LOOP.pointList, LOOP.busStopList[0], LOOP.busStopList[1]);
-  ck('the older call with points and stops still works', JSON.stringify(old) === '[[40.1,26.4],[40.104,26.4]]', JSON.stringify(old));
   const bus = core.liveBusesOnPath(LOOP, [{ id: 'b', yon: '0', lat: 40.112, lng: up, aci: 1 }])[0];
   ck('a stop nearer the way back does not drag the ones after it there', bus.stopIdx === 3, String(bus.stopIdx));
   // The shipped shapes. A few stops really are off their line's shape (Ç4 Ekspres's second ANAFARTALAR KAMPÜSÜ).

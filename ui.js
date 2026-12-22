@@ -231,7 +231,7 @@ async function loadScheduleData(forceRefresh) {
   let data = null;
   try { data = await fetchScheduleFresh(); }   // network first (cache-busted, bypasses SW, timed out)
   catch { data = _savedSchedule(); }           // offline / unreachable → saved storage copy
-  if (!data) throw new Error('schedule.json alınamadı');
+  if (!data) throw new Error('schedule.json');   // shown after t('schedLoadFail')
 
   applyScheduleData(data);
   try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}

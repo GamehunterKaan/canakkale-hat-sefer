@@ -189,6 +189,8 @@ test('chips', 'only today’s tab has past / next marks', { date: '2026-12-22T15
 test('retry', 'failed first loads are retried', { ready: false, before: () => { broken.add('schedule.json'); broken.add('stops.json'); } }, async p => {
   const failed = await p.run(() => H.until(() => window.E && /Could not load/.test(H.$('#schedMsg').textContent) && /Could not load/.test(H.$('#hint').textContent)));
   ck('both failures are shown', failed, failed);
+  const said = await p.run(() => H.$('#schedMsg').textContent + ' ' + H.$('#hint').textContent);
+  ck('in English', !/[çğışöü]/i.test(said), said);
   broken.clear();
   const r = await p.run(async () => {
     window.dispatchEvent(new Event('online'));

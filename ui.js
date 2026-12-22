@@ -1731,7 +1731,7 @@ function _polylineMidpoint(coords) {
 
 function _walkLabelMarker(latlng, durationSec, distanceM) {
   const mins = Math.max(1, Math.round(durationSec / 60));
-  const text = mins + ' dk · ' + fmtDist(Math.round(distanceM));
+  const text = mins + ' ' + t('min') + ' · ' + fmtDist(Math.round(distanceM));
   return L.marker(latlng, {
     icon: L.divIcon({
       className: '',
@@ -1776,7 +1776,7 @@ async function initPlanner() {
   if (window.ResizeObserver) new ResizeObserver(() => window._map.invalidateSize()).observe(document.getElementById('map'));
   // crossOrigin: a CORS response is one the service worker can check and cache.
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{
-    attribution:'<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> · Yerler: © Overture Maps', minZoom: MAP_MIN_ZOOM,
+    attribution:'<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> · '+t('msPlaces')+': © Overture Maps', minZoom: MAP_MIN_ZOOM,
     maxZoom: MAP_MAX_ZOOM, maxNativeZoom: MAP_NATIVE_MAX_ZOOM, crossOrigin: '',
   }).addTo(window._map);
   window._map.on('click',e=>{
@@ -1956,7 +1956,7 @@ function setPlanOffset(mins) {
   document.getElementById('custom-time-row').style.display = 'none';
   // Update clock button label
   setClockLabel(mins === 30 ? t('tPlus30') : mins === 60 ? t('tPlus1h') : mins > 0 ? '+' + mins + ' ' + t('min') : null);
-  const label = mins === 0 ? '' : (mins < 60 ? mins + ' dk sonra' : (mins/60) + ' sa sonra');
+  const label = mins === 0 ? '' : (mins < 60 ? t('inMinutes', { n: mins }) : t('inHours', { n: mins / 60 }));
   setHint(label ? t('planningFor',{label}) : (originStop && destStop ? t('hintRouteRefresh') : t('hintClickStart')));
   if (originStop && destStop) findRoutes();
 }
@@ -2442,7 +2442,7 @@ function showTaxiRoute() {
   const line = L.polyline(currentTaxi.coords, { color: '#eab308', weight: 5, opacity: .9 }).addTo(window._map);
   drawnLayers.push(line);
   const mid = _polylineMidpoint(currentTaxi.coords);
-  if (mid) drawnLayers.push(L.marker(mid, { icon: L.divIcon({ className: '', html: '<span class="walk-label">'+ic('car')+currentTaxi.km.toFixed(1)+' km · ~'+currentTaxi.min+' dk · ≈'+currentTaxi.tl+' ₺</span>', iconSize: null }), interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(window._map));
+  if (mid) drawnLayers.push(L.marker(mid, { icon: L.divIcon({ className: '', html: '<span class="walk-label">'+ic('car')+currentTaxi.km.toFixed(1)+' km · ~'+currentTaxi.min+' '+t('min')+' · ≈'+currentTaxi.tl+' ₺</span>', iconSize: null }), interactive: false, keyboard: false, zIndexOffset: 900 }).addTo(window._map));
   window._map.fitBounds(line.getBounds(), { padding: [45, 45] });
 }
 

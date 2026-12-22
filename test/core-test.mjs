@@ -834,5 +834,38 @@ console.log('\n── live leg 1, timetabled leg 2 ──\n');
   core.setLiveApiBase('');
 }
 
+// ── The ride's part of the road shape ────────────────────────────────────────
+// UP: 2 km north, 85 m east, back down the parallel road. s2 is served on the
+// way up but stands nearer the way down; s5 stands beside s1 on the way down.
+console.log('\n── route slices on a looping shape ──\n');
+{
+  const up = 26.400, down = 26.401, lats = [40.100, 40.104, 40.108, 40.112, 40.118];
+  const pts = [...lats.map(lat => [lat, up]), ...[...lats].reverse().map(lat => [lat, down])];
+  const LOOP = { displayRouteCode: 'UP', direction: '0', pointList: pts.map(([lat, lng]) => ({ lat: String(lat), lng: String(lng) })),
+    busStopList: [[40.100, up], [40.104, up], [40.107, up + 0.0008], [40.112, up], [40.112, down], [40.104, down - 0.0006]].map(([lat, lng], i) => ({ stopId: 's' + i, stopName: 's' + i, seq: String(i + 1), lat: String(lat), lng: String(lng) })) };
+  const metres = c => Math.round(c.slice(1).reduce((sum, p, i) => sum + core.haversine(...c[i], ...p), 0));
+  const hops = [0, 1, 2, 3, 4].map(i => metres(core.routeSliceCoords(LOOP, i, i + 1)));
+  ck('each hop of the ride is cut on its own pass', [445, 334, 556, 1420, 890].every((m, i) => near(hops[i], m, 45)), hops.join());
+  ck('a longer ride is its hops together', near(metres(core.routeSliceCoords(LOOP, 0, 5)), hops.reduce((a, b) => a + b), 3));
+  const ride = core.routeSliceCoords(LOOP, 3, 4);
+  ck('it starts and ends at the stops', core.haversine(...ride[0], 40.112, up) < 35 && core.haversine(...ride[ride.length - 1], 40.112, down) < 35, JSON.stringify(ride));
+  ck('a hop with no shape point inside is still a line', core.routeSliceCoords(LOOP, 1, 2).length >= 2);
+  ck('nothing to draw against the direction or without stops', !core.routeSliceCoords(LOOP, 4, 1).length && !core.routeSliceCoords(LOOP, -1, 2).length && !core.routeSliceCoords(null, 0, 1).length);
+  const old = core.routeSliceCoords(LOOP.pointList, LOOP.busStopList[0], LOOP.busStopList[1]);
+  ck('the older call with points and stops still works', JSON.stringify(old) === '[[40.1,26.4],[40.104,26.4]]', JSON.stringify(old));
+  const bus = core.liveBusesOnPath(LOOP, [{ id: 'b', yon: '0', lat: 40.112, lng: up, aci: 1 }])[0];
+  ck('a stop nearer the way back does not drag the ones after it there', bus.stopIdx === 3, String(bus.stopIdx));
+  // The shipped shapes. A few stops really are off their line's shape (Ç4 Ekspres's second ANAFARTALAR KAMPÜSÜ).
+  let stopsN = 0, off = 0, long = [];
+  for (const { path: p } of core.getPathCache()) p.busStopList.forEach((s, i, st) => {
+    if (i + 1 === st.length) return;
+    const c = core.routeSliceCoords(p, i, i + 1), crow = core.haversine(+s.lat, +s.lng, +st[i + 1].lat, +st[i + 1].lng);
+    stopsN++;
+    if (core.haversine(+s.lat, +s.lng, ...c[0]) > 150) off++;
+    if (metres(c) > 4 * crow + 500) long.push(`${p.displayRouteCode}|${p.direction} ${s.stopName} ${Math.round(crow)} → ${metres(c)}`);
+  });
+  ck('shipped shapes: stops are on their slice, and no hop is drawn as a tour', off <= stopsN * 0.02 && !long.length, `${off}/${stopsN} off; ${long.join(', ')}`);
+}
+
 console.log(`\n${fail ? '\x1b[31m' + fail + ' failed\x1b[0m, ' : ''}\x1b[32m${pass} passed\x1b[0m\n`);
 process.exit(fail ? 1 : 0);

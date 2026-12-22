@@ -1031,28 +1031,48 @@ function _shape(path) {
   const xy = ([a, b]) => [b * kx, a * ky];
   const P = pts.map(xy), cum = [0];
   for (let i = 1; i < P.length; i++) cum.push(cum[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
-  sh = { P, cum, xy, stopAlong: [] };
-  let from = 0;
-  for (const s of stops) {
-    const hit = _project(sh, xy([+s.lat, +s.lng]), { minAlong: from - 20 });
-    sh.stopAlong.push(hit ? hit.along : from);
-    if (hit) from = hit.along;
+  sh = { P, cum, xy, pts, stopAlong: [] };
+  // All stops are placed together: in order, with the least distance beyond
+  // 30 m of each one's nearest pass, on the earliest such pass. (One by one,
+  // a stop nearer to a later pass would drag every stop after it along.)
+  const n = P.length - 1, m = n > 0 ? stops.length : 0;
+  const at = stops.map(s => _projections(sh, xy([+s.lat, +s.lng])));
+  const back = (k, i) => Math.max(0, at[k - 1][i].along - at[k][i].along - 20);   // stop k behind the one before, on the same segment
+  const total = [], rest = [];   // the least cost of stops k.. with k on segment i; on i or later
+  for (let k = m - 1; k >= 0; k--) {
+    const best = Math.min(...at[k].map(h => h.off));
+    total[k] = new Float64Array(n); rest[k] = new Float64Array(n + 1).fill(Infinity);
+    for (let i = n - 1; i >= 0; i--) {
+      total[k][i] = Math.max(0, at[k][i].off - best - 30) + (k + 1 < m ? Math.min(total[k + 1][i] + back(k + 1, i), rest[k + 1][i + 1]) : 0);
+      rest[k][i] = Math.min(total[k][i], rest[k][i + 1]);
+    }
+  }
+  for (let k = 0, i = 0, from = 0; k < stops.length; k++) {
+    if (m && (k === 0 || total[k][i] + back(k, i) > rest[k][i + 1])) {
+      if (k > 0) i++;
+      while (total[k][i] > rest[k][i]) i++;
+    }
+    if (m) from = Math.max(from, at[k][i].along);
+    sh.stopAlong.push(from);
   }
   _shapes.set(path, sh);
   return sh;
+}
+// The nearest point to `q` on each segment of the shape, in order.
+function _projections(sh, q) {
+  const hits = [];
+  for (let i = 0; i < sh.P.length - 1; i++) {
+    const [ax, ay] = sh.P[i], [bx, by] = sh.P[i + 1], dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    const t = len2 ? Math.max(0, Math.min(1, ((q[0] - ax) * dx + (q[1] - ay) * dy) / len2)) : 0;
+    hits.push({ along: sh.cum[i] + t * Math.sqrt(len2), off: Math.hypot(q[0] - (ax + t * dx), q[1] - (ay + t * dy)), bearing: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 });
+  }
+  return hits;
 }
 // Nearest point of the shape to `q`: { along, off, bearing }. Among the
 // passes within 30 m of the nearest, the one heading the way the bus is
 // (`heading`, degrees; null = unknown), then the earliest.
 function _project(sh, q, { minAlong = -Infinity, heading = null } = {}) {
-  const hits = [];
-  for (let i = 0; i < sh.P.length - 1; i++) {
-    const [ax, ay] = sh.P[i], [bx, by] = sh.P[i + 1], dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
-    const t = len2 ? Math.max(0, Math.min(1, ((q[0] - ax) * dx + (q[1] - ay) * dy) / len2)) : 0;
-    const along = sh.cum[i] + t * Math.sqrt(len2);
-    if (along < minAlong) continue;
-    hits.push({ along, off: Math.hypot(q[0] - (ax + t * dx), q[1] - (ay + t * dy)), bearing: (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360 });
-  }
+  const hits = _projections(sh, q).filter(h => h.along >= minAlong);
   if (!hits.length) return null;
   const best = Math.min(...hits.map(h => h.off));
   const near = hits.filter(h => h.off <= best + 30);
@@ -1228,9 +1248,21 @@ export function movedPast(pos, boardStop, nextStop, m) {
   return dN < dB;
 }
 
-// The board→alight PORTION of a route's road shape (not the whole line): slice
-// pointList between the points nearest the board and alight stops.
+// The board→alight PORTION of a route's road shape (not the whole line), as
+// [lat, lng] points: routeSliceCoords(path, boardIdx, alightIdx), cut where the
+// two stops sit along the shape. The older form, (pointList, board, alight)
+// with stops, cuts at the points nearest them, which on a looping shape can
+// belong to another pass.
 export function routeSliceCoords(pointList, board, alight) {
+  if (pointList && !Array.isArray(pointList)) {
+    const { pts, cum, stopAlong } = _shape(pointList), from = stopAlong[board], to = stopAlong[alight];
+    if (!(from <= to)) return [];
+    const at = d => {
+      const i = Math.max(1, cum.findIndex(c => c >= d)), t = (d - cum[i - 1]) / (cum[i] - cum[i - 1] || 1);
+      return [0, 1].map(k => pts[i - 1][k] + (pts[i][k] - pts[i - 1][k]) * t);
+    };
+    return [at(from), ...pts.filter((_, i) => cum[i] > from && cum[i] < to), at(to)];
+  }
   if (!pointList || !pointList.length || !board || !alight) return [];
   const near = (lat, lng) => {
     let bi = 0, bd = Infinity;

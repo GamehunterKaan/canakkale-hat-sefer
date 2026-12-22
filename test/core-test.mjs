@@ -675,5 +675,130 @@ console.log('\n── recorded segment times ──\n');
   ck('without a model the offsets decide again', core._rideMins(st, 0, 3, 8 * 60) === 30);
 }
 
+// ── The planned service day, the city's clock ────────────────────────────────
+// A one-route network with its own timetable per day; `during` freezes the clock.
+console.log('\n── planned day and city clock ──\n');
+{
+  const RealDate = Date, realSchedule = core.getSchedule();
+  const during = async (iso, fn) => {
+    const fixed = new RealDate(iso).getTime();
+    globalThis.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [fixed])); } static now() { return fixed; } };
+    try { return await fn(); } finally { globalThis.Date = RealDate; }
+  };
+  const inTZ = async (tz, fn) => {
+    const was = process.env.TZ;
+    process.env.TZ = tz;
+    try { return await fn(); } finally { if (was == null) delete process.env.TZ; else process.env.TZ = was; }
+  };
+  const FRI20 = '2026-12-18T20:00:00+03:00', at = s => ({ lat: +s.lat, lng: +s.lng });
+  const D1 = { displayRouteCode: 'D1', direction: '0', busStopList: ['a', 'b', 'c'].map((id, i) => ({ stopId: id, stopName: 'S' + id,
+    seq: String(i + 1), lat: String(40.10 + i * 0.0045), lng: '26.40', arrival_offset: String(i * 600), departure_offset: String(i * 600) })) };
+  const D1at = (...times) => ({ 'D1 TEST': { name: 'D1 TEST', dir0: { label: '', times } }, 'D2 TEST': { name: 'D2 TEST', dir0: { label: '', times: ['12:00'] } } });
+  core.setSchedule({ schedules: [
+    { id: 'weekday', kind: 'weekday', routes: D1at('06:00', '09:10') }, { id: 'weekend', kind: 'weekend', routes: D1at('07:00', '10:00') },
+    { id: 'recurring-5', kind: 'recurring', weekdays: [5], routes: { 'D1 CUMA': { name: 'D1 CUMA', dir0: { label: '', times: ['09:30'] } } } }] });
+  const firstOf = routes => Object.values(routes).map(r => r.dir0.times[0]).sort().join();
+
+  await during(FRI20, () => {
+    ck('routesForDayOffset(0) is getActiveRoutes(), Friday override included',
+       JSON.stringify(core.routesForDayOffset(0)) === JSON.stringify(core.getActiveRoutes()) && firstOf(core.routesForDayOffset(0)) === '09:30,12:00');
+    ck('routesForDayOffset(1) on a Friday is Saturday\'s, (3) Monday\'s, (7) the next Friday\'s',
+       [1, 3, 7].map(n => firstOf(core.routesForDayOffset(n))).join(' ') === '07:00,12:00 06:00,12:00 09:30,12:00',
+       [1, 3, 7].map(n => firstOf(core.routesForDayOffset(n))).join(' '));
+  });
+  await during('2026-12-19T01:00:00+03:00', () =>
+    ck('after midnight, day 0 is still Friday\'s service day', firstOf(core.routesForDayOffset(0)) === '09:30,12:00' && firstOf(core.routesForDayOffset(1)) === '07:00,12:00'));
+  ck('dayOffsetOf: 03:59 tonight is today, 04:00 is tomorrow', core.dayOffsetOf(240) === 0 && core.dayOffsetOf(1679) === 0 && core.dayOffsetOf(1680) === 1);
+
+  const plan = (nowMins, extra) => core.planTrips(at(D1.busStopList[0]), at(D1.busStopList[2]), { pathCache: [{ path: D1, route: {} }], nowMins,
+    settings: { walkRadius: 300, walkSpeedMpm: 75 }, walkMatrix: async () => null, ...extra });
+  const spec = { origin: at(D1.busStopList[0]), dest: at(D1.busStopList[2]), legs: [{ code: 'D1', dir: '0', board: 'a', alight: 'c' }] };
+  await during(FRI20, async () => {
+    // 09:00 tomorrow = 13 h on from now, not wrapped.
+    const nowMins = core._schedNow() + 13 * 60, sat = (await plan(nowMins))?.list[0], opts = { pathCache: [{ path: D1, route: {} }], nowMins };
+    ck('09:00 planned on Friday evening takes Saturday\'s 10:00, not Friday\'s 09:30', sat?._wait === 60, String(sat?._wait));
+    ck('trip link: likewise', core.buildTripFromSpec(spec, opts)?._wait === 60, String(core.buildTripFromSpec(spec, opts)?._wait));
+    // 03:30 tonight: today's buses are gone, the first of the next day is Saturday's 07:00.
+    const night = (await plan(27 * 60 + 30))?.list[0];
+    ck('the first bus tomorrow is on tomorrow\'s timetable (07:00, not 09:30)', night?._wait === 210, String(night?._wait));
+    ck('trip link: likewise', core.buildTripFromSpec(spec, { ...opts, nowMins: 27 * 60 + 30 })?._wait === 210);
+  });
+  ck('_waitFromTimes takes the next day\'s times for the wrap', core._waitFromTimes([600], 5, 1600, () => [1800]) === 205 && core._waitFromTimes([600], 5, 1600) === 445);
+  ck('no bus the next day either: Infinity', core._waitFromTimes([600], 0, 700, () => []) === Infinity);
+
+  // Recorded segment times go by the day of the minute asked about.
+  const flat = v => Array(24).fill(v), ones = { weekday: [flat(1), flat(1)], weekend: [flat(1), flat(1)] };
+  core.setSegmentModel({ dayFactors: { 'Mon-Thu': flat(1), Fri: flat(2), Sat: flat(3), Sun: flat(4) },
+    routes: { 'D1|0': { stops: ['a', 'b', 'c'], base: [2, 3], part: [0, 0], partFactors: ones, use: true } } }, [D1]);
+  await during(FRI20, () => ck('segment times: Friday now, Saturday and Sunday for minutes on those days',
+    [600, 600 + 1440, 600 + 2880].map(m => core._rideMins(D1.busStopList, 0, 2, m)).join() === '10,15,20',
+    [600, 600 + 1440, 600 + 2880].map(m => core._rideMins(D1.busStopList, 0, 2, m)).join()));
+  for (const tz of ['UTC', 'Pacific/Auckland', 'America/Los_Angeles']) await inTZ(tz, () => during('2026-12-18T04:30:00+03:00', () => {
+    ck(`${tz}: the segment day is the city's (Friday 04:30)`, core._rideMins(D1.busStopList, 0, 2, 600) === 10, String(core._rideMins(D1.busStopList, 0, 2, 600)));
+    ck(`${tz}: "now" is the city's clock`, core.cityNowMins() === 270 && core._schedNow() === 270, `${core.cityNowMins()} ${core._schedNow()}`);
+    ck(`${tz}: the next departures count from it`, core._nextTimes(['04:00', '05:00', '16:00'], 1)[0] === '05:00');
+  }));
+  core.setSegmentModel(null);
+  ck('cityNowMins takes a date, and midnight is 0', core.cityNowMins(new Date('2026-12-18T12:06:00Z')) === 906 && core.cityNowMins(new Date('2026-12-17T21:00:00Z')) === 0);
+  core.setSchedule(realSchedule);
+}
+
+// ── Loop routes: a stop called at twice ──────────────────────────────────────
+// LP: CAMPUS → YURT → BELEDİYE → ÇARŞI → YURT → LİSE, 10 min apart.
+console.log('\n── loop routes ──\n');
+{
+  const names = [['k', 'CAMPUS'], ['y', 'YURT'], ['b', 'BELEDİYE'], ['c', 'ÇARŞI'], ['y', 'YURT'], ['l', 'LİSE']];
+  const pos = [[40.10, 26.40], [40.11, 26.40], [40.12, 26.41], [40.11, 26.42], [40.11, 26.40], [40.10, 26.39]];
+  const LP = { displayRouteCode: 'LP', direction: '0', busStopList: names.map(([stopId, stopName], i) => ({ stopId, stopName, seq: String(i + 1),
+    lat: String(pos[i][0]), lng: String(pos[i][1]), arrival_offset: String(i * 600), departure_offset: String(i * 600) })) };
+  const st = LP.busStopList, at = s => ({ lat: +s.lat, lng: +s.lng }), idx = (b, a) => JSON.stringify(Object.values(core.legStopIdx(LP, b, a)));
+  ck('legStopIdx: the visit after boarding, the last visit before alighting',
+     idx('b', 'y') === '[2,4]' && idx('k', 'y') === '[0,1]' && idx('y', 'b') === '[1,2]' && idx('y', 'l') === '[4,5]', [idx('b', 'y'), idx('k', 'y'), idx('y', 'b'), idx('y', 'l')].join());
+  ck('legStopIdx: -1s against the direction, for an unknown stop or no path', idx('l', 'k') === '[-1,-1]' && idx('b', 'zz') === '[-1,-1]' && core.legStopIdx(null, 1, 2).bi === -1);
+  ck('legStopIdx: a terminal that is both ends', JSON.stringify(core.legStopIdx({ busStopList: [{ stopId: 1 }, { stopId: 2 }, { stopId: 1 }] }, '1', '2')) === '{"bi":0,"ai":1}');
+  // The shipped loops: from and to the repeated stop, every pair keeps the order and is the shortest.
+  let loops = 0, bad = 0;
+  for (const { path: p } of core.getPathCache()) p.busStopList.forEach((s, second) => {
+    const first = p.busStopList.findIndex(x => x.stopId === s.stopId);
+    if (first === second) return;
+    loops++;
+    for (let i = first + 1; i < second; i++) {
+      const to = core.legStopIdx(p, p.busStopList[i].stopId, s.stopId), from = core.legStopIdx(p, s.stopId, p.busStopList[i].stopId);
+      if (to.bi !== i || to.ai !== second || from.bi !== first || from.ai !== i) bad++;
+    }
+  });
+  ck('legStopIdx on the shipped loop routes', bad === 0, `${loops} loops, ${bad} wrong`);
+
+  const opts = { pathCache: [{ path: LP, route: {} }], dayData: { 'LP TEST': { name: 'LP TEST', dir0: { label: '', times: ['12:00', '12:30'] } } },
+    nowMins: 12 * 60, settings: { walkRadius: 300, walkSpeedMpm: 75 }, walkMatrix: async () => null };
+  const go = async (o, d) => (await core.planTrips(at(o), at(d), opts)).list[0];
+  const legs = (b, a) => [{ code: 'LP', dir: '0', board: b, alight: a }];
+  const m = await go(st[2], st[4]);
+  ck('a direct trip carries its stop indices', m?.boardIdx === 2 && m?.alightIdx === 4 && m?.sc === 2, JSON.stringify(m && [m.boardIdx, m.alightIdx, m.sc]));
+  const rb = core.buildTripFromSpec({ origin: at(st[2]), dest: at(st[4]), legs: legs('b', 'y') }, opts);
+  ck('trip link to a stop called at twice is rebuilt, with the same ride', rb?.boardIdx === 2 && rb?.alightIdx === 4 && rb?.sc === 2 && rb?._eta === m._eta, JSON.stringify(rb && [rb.boardIdx, rb.alightIdx, rb._eta, m._eta]));
+  const last = await go(st[4], st[5]);
+  ck('boarding a stop called at twice skips the loop', last?.boardIdx === 4 && last?.sc === 1, JSON.stringify(last && [last.boardIdx, last.sc]));
+  // LİSE is within the long-walk radius of BELEDİYE: the first call at YURT must still ride to BELEDİYE itself.
+  const early = (await core.planTrips(at(st[1]), at(st[2]), { ...opts, settings: { walkRadius: 1500, walkSpeedMpm: 75 } })).list[0];
+  ck('but not when the alight stop comes before the second call', early?.boardIdx === 1 && early?.alightIdx === 2, JSON.stringify(early && [early.boardIdx, early.alightIdx]));
+  const steps = core.buildGuidedSteps(m, at(st[2]), at(st[4]));
+  ck('guided WAIT and RIDE carry the indices', steps.filter(s => s.type === 'WAIT' || s.type === 'RIDE').every(s => s.boardIdx === 2 && s.alightIdx === 4));
+  ck('guided ride minutes are of this ride', steps[2].rideMins === 20, String(steps[2].rideMins));
+  // Boarded at the second visit: the next stop is LİSE. The first visit's next stop is the other way.
+  const wait = core.buildGuidedSteps(last, at(st[4]), at(st[5]))[1];
+  ck('boarding is noticed on the way to this visit\'s next stop', core.guidedStepMet(wait, { lat: 40.103, lng: 26.393 }) && !core.guidedStepMet(wait, { lat: 40.117, lng: 26.407 }));
+  ck('a match without indices still finds them', core.buildGuidedSteps({ ...m, boardIdx: undefined, alightIdx: undefined }, at(st[2]), at(st[4]))[1].alightIdx === 4);
+
+  // A transfer: LP to ÇARŞI's stop c, then XF on.
+  const XF = { displayRouteCode: 'XF', direction: '0', busStopList: [['c', 40.11, 26.42], ['m', 40.105, 26.44], ['n', 40.10, 26.46]].map(([stopId, lat, lng], i) => ({ stopId, stopName: 'X' + stopId,
+    seq: String(i + 1), lat: String(lat), lng: String(lng), arrival_offset: String(i * 600), departure_offset: String(i * 600) })) };
+  const xo = { ...opts, pathCache: [...opts.pathCache, { path: XF, route: {} }], dayData: { ...opts.dayData, 'XF TEST': { name: 'XF TEST', dir0: { label: '', times: ['12:50'] } } } };
+  const x = (await core.planTrips(at(st[2]), at(XF.busStopList[2]), xo)).list.find(c => c.isMultiLeg);
+  const xs = core.buildTripFromSpec({ origin: at(st[2]), dest: at(XF.busStopList[2]), legs: [...legs('b', 'c'), { code: 'XF', dir: '0', board: 'c', alight: 'n' }] }, xo);
+  for (const [name, t] of [['planned', x], ['rebuilt', xs]]) ck(`both legs of a ${name} transfer carry their indices`,
+    JSON.stringify(t && [t.leg1.boardIdx, t.leg1.alightIdx, t.leg2.boardIdx, t.leg2.alightIdx]) === '[2,3,0,2]', JSON.stringify(t && [t.leg1.boardIdx, t.leg1.alightIdx, t.leg2.boardIdx, t.leg2.alightIdx]));
+}
+
 console.log(`\n${fail ? '\x1b[31m' + fail + ' failed\x1b[0m, ' : ''}\x1b[32m${pass} passed\x1b[0m\n`);
 process.exit(fail ? 1 : 0);

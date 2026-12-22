@@ -104,7 +104,7 @@ async function cacheFirstTile(req) {
 // shrinks an existing saved map gradually instead of in one long stall.
 let tilesStored = 0, trimming = false;
 async function trimTiles(cache) {
-  if (++tilesStored % TILE_TRIM_EVERY || trimming) return;
+  if (tilesStored++ % TILE_TRIM_EVERY || trimming) return;
   trimming = true;
   try {
     const keys = await cache.keys();
@@ -141,7 +141,10 @@ self.addEventListener('fetch', event => {
 
   // Same-origin HTML / navigation → network-first, fall back to cached shell
   if (sameOrigin && (req.mode === 'navigate' || req.destination === 'document' || url.pathname.endsWith('.html') || url.pathname === '/' )) {
-    event.respondWith(networkFirstShell(req, SHELL_KEY));
+    // Only the app page itself shares the one SHELL_KEY entry; any other
+    // navigation (e.g. opening /core.js or an image in a tab) keeps its own URL.
+    const isApp = url.pathname === '/' || url.pathname === '/index.html';
+    event.respondWith(networkFirstShell(req, isApp ? SHELL_KEY : req));
     return;
   }
 

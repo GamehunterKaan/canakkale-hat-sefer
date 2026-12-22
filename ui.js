@@ -647,7 +647,19 @@ function setLang(l) {
   refreshActiveI18n();
 }
 
-let planOffset = 0; // minutes into the future to plan for
+// When the plan departs: a preset is relative ("+30 min", planRel minutes from
+// now); a chosen clock time is absolute (planAt, in epoch minutes) and stays put
+// while time passes. planOffset() is either one in minutes from now.
+let planRel = 0, planAt = null;
+const _epochMin = () => Math.floor(Date.now() / 60000);
+const planOffset = () => planAt == null ? planRel : Math.max(0, planAt - _epochMin());
+// The planned clock minutes, counted from today's midnight (can pass 1440).
+const planMins = () => new Date().getHours() * 60 + new Date().getMinutes() + planOffset();
+// Plan for the next `mins` o'clock (minutes since midnight): one already past today is tomorrow's.
+function setPlanClock(mins) {
+  const now = new Date().getHours() * 60 + new Date().getMinutes();
+  planAt = _epochMin() + (mins - now + 1440) % 1440;
+}
 
 // The planner's time button: what the plan is for ("Now", "+30 min", "Arrive 18:30").
 // null = planning for now; kept as state so a language switch can redraw it.
@@ -670,7 +682,7 @@ const arriveActive = () => planMode === 'arrive' && arriveByMins != null;
 // OR an arrive-by deadline). Step-by-step mode starts now, so it is off. A trip
 // restored from a shared link is still allowed into step-by-step mode because
 // following that pinned itinerary is the purpose of the link.
-const planningAhead = () => planOffset > 0 || arriveActive();
+const planningAhead = () => planOffset() > 0 || arriveActive();
 const canStartGuidedTrip = m => !!m && (!planningAhead() || m._restoredFromTripLink === true);
 
 // Set while a shared-trip deep link restores origin/dest through applyPoint:
@@ -786,11 +798,10 @@ async function _applyTripDeepLink() {
   planMode = spec.m;
   if (spec.m === 'arrive') {
     arriveByMins = _schedFrame(h * 60 + mn);
-    planOffset = 0;
+    planRel = 0; planAt = null;
   } else {
     arriveByMins = null;
-    const nowRaw = new Date().getHours() * 60 + new Date().getMinutes();
-    planOffset = (h * 60 + mn - nowRaw + 1440) % 1440; // same wrap rule as applyCustomTime
+    setPlanClock(h * 60 + mn);
   }
   const inp = document.getElementById('custom-time-input');
   if (inp) inp.value = spec.t;
@@ -840,7 +851,7 @@ async function _applyTripDeepLink() {
   // shown.
   const restoreNowMins = arriveActive() && arriveByMins <= _schedNow()
     ? _schedFrame(4 * 60)
-    : _schedFrame(new Date().getHours() * 60 + new Date().getMinutes() + planOffset);
+    : _schedFrame(planMins());
   const m = buildTripFromSpec({ origin: spec.o, dest: spec.d, legs: spec.legs }, {
     pathCache: getPathCache(), dayData: getActiveRoutes(), settings: SETTINGS,
     nowMins: restoreNowMins,
@@ -866,8 +877,7 @@ function _tripShareUrl(m) {
   q.set('trip', '1');
   const pt = p => p.lat.toFixed(5) + ',' + p.lng.toFixed(5);
   q.set('o', pt(originClick)); q.set('d', pt(destClick));
-  const effMins = arriveActive() ? arriveByMins
-    : (new Date().getHours() * 60 + new Date().getMinutes() + planOffset) % 1440;
+  const effMins = arriveActive() ? arriveByMins : planMins();
   q.set('m', arriveActive() ? 'arrive' : 'depart');
   q.set('t', _fmtSched(effMins));
   const leg = l => [l.path.displayRouteCode, l.path.direction, l.board.stopId, l.alight.stopId].join('|');
@@ -2012,7 +2022,7 @@ function resetPlanner() {
 }
 
 function setPlanOffset(mins) {
-  planOffset = mins;
+  planRel = mins; planAt = null;
   planMode = 'depart'; arriveByMins = null; _syncPlanModeButtons(); // presets are departure-only
   // [data-offset] is what MAKES a button a preset — container-based selection
   // would sweep the Kalkış/Varış mode buttons the moment markup gets rearranged.
@@ -2153,9 +2163,9 @@ function applyCustomTime() {
   document.getElementById('btn-custom-time').classList.add('active');
   if (planMode === 'arrive') {
     // The typed time is an ARRIVAL deadline within the current service day;
-    // planning still starts from "now" (planOffset stays 0).
+    // planning still starts from "now" (no departure offset).
     arriveByMins = _schedFrame(h * 60 + m);
-    planOffset = 0;
+    planRel = 0; planAt = null;
     setClockLabel(t('tArrive') + ' ' + val);
     const past = arriveByMins <= _schedNow();  // deadline already behind us (same service day)
     setHint(past ? t('arriveTimePast') : t('arriveByLabel', { time: val }), past);
@@ -2163,17 +2173,25 @@ function applyCustomTime() {
     return;
   }
   arriveByMins = null;
-  const targetMins = h * 60 + m;
-  const nowMins = new Date().getHours() * 60 + new Date().getMinutes();
-  let offset = targetMins - nowMins;
-  if (offset < 0) offset += 1440; // next day
-  planOffset = offset;
+  setPlanClock(h * 60 + m);
   // Update clock button label
-  setClockLabel(offset === 0 ? null : val);
-  const hint = offset === 0 ? '' : t('planningFor',{label:val});
+  const ahead = planOffset() > 0;
+  setClockLabel(ahead ? val : null);
+  const hint = ahead ? t('planningFor',{label:val}) : '';
   setHint(hint || (originStop && destStop ? t('hintRouteRefresh') : t('hintClickStart')));
   if (originStop && destStop) findRoutes();
 }
+
+// The chosen departure time has come: the plan is for now again.
+function expirePlanClock() {
+  if (planAt == null || planOffset() > 0) return;
+  planRel = 0; planAt = null;
+  setClockLabel(null);
+  document.querySelectorAll('.plan-time-btn[data-offset]').forEach(b => b.classList.toggle('active', b.dataset.offset === '0'));
+  document.getElementById('btn-custom-time').classList.remove('active');
+}
+setInterval(expirePlanClock, 60000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) expirePlanClock(); });
 
 function setMode(m){
   mode=m;
@@ -2356,12 +2374,12 @@ async function findRoutes(){
       pathCache: getPathCache(),
       dayData: getActiveRoutes(),
       settings: SETTINGS,
-      nowMins: _schedFrame(new Date().getHours()*60 + new Date().getMinutes() + planOffset),
+      nowMins: _schedFrame(planMins()),
       arriveByMins: arriveActive() ? arriveByMins : null,
       walkCache: { get: _walkDistGet, set: _walkDistSet },
       isCancelled: () => gen !== _findGen,    // same generation semantics as before
       live: !planningAhead(),                 // live positions only describe "now"
-    }),
+    }).catch(e => { console.error(e); return { list: [], failed: true }; }),
     fetchDrivingRoute({ lat: originClick.lat, lng: originClick.lng }, { lat: destClick.lat, lng: destClick.lng }),
   ]);
   if (gen !== _findGen) return;
@@ -2376,7 +2394,7 @@ async function findRoutes(){
     clearDrawn();
     // Arrive-by empty states: a deadline already behind us gets its own message
     // (same-day-only is a design limit, not "no route exists").
-    const noTripMsg = !arriveActive() ? null
+    const noTripMsg = trips.failed ? t('planFailed') : !arriveActive() ? null
       : (arriveByMins <= _schedNow() ? t('arriveTimePast') : t('noTripInTime'));
     // One message: the warning line says it; the results area only keeps the taxi card.
     setHint(noTripMsg || t('noConnectionLong'), true);
@@ -3012,7 +3030,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   const walkFromMins = Math.max(1, Math.round(m.walkA / SETTINGS.walkSpeedMpm));
 
   // ── Schedule lookup ──────────────────────────────────────────────────────────
-  const nowMins    = _schedFrame(new Date().getHours()*60 + new Date().getMinutes() + planOffset);   // service-day frame, matches the trips' minutes
+  const nowMins    = _schedFrame(planMins());   // service-day frame, matches the trips' minutes
   // Trips that call at the board stop and stay on to the alight stop, in the
   // order they pass it (a trip starting down the line counts from there).
   const trips = _tripsAt(m.path, m.board.stopId, m.alight.stopId);
@@ -3062,6 +3080,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   // the same predicate the result cards use — never on transient global mode.
   const arriveMode = m._leaveAt != null;
   let waitMins = 0, waitLabel = '', waitDetail = '', waitIsLive = false;
+  let chipsFrom = planMins() % 1440;   // the departure chips start at the planned time
   if (arriveMode) {
     waitMins   = 0;
     // Label with the caught trip's printed departure (what the schedule chips
@@ -3069,7 +3088,9 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
     // travelToBoard, and trip.mins is a path-origin minute for a trip that
     // starts down the line.
     const caught = trips.find(trip => Math.abs(trip.mins + travelToBoard - m._boardAt) < 1e-6);
-    waitLabel  = t('waitDepart', { time: caught ? caught.time : _fmtSched(m._boardAt - travelToBoard) });
+    const caughtTime = caught ? caught.time : _fmtSched(m._boardAt - travelToBoard);
+    chipsFrom  = _clockMin(caughtTime);
+    waitLabel  = t('waitDepart', { time: caughtTime });
     waitDetail = t('leaveAtArriveAt', { leave: _fmtSched(m._leaveAt), arrive: _fmtSched(m._arriveAt) });
   } else if (atStopReachable) {
     waitMins   = 0;
@@ -3102,7 +3123,7 @@ function showTripDetail(m, fitMap = true, skipMap = false) {
   window._tripWalks = { walkBMins: walkToMins, walkAMins: walkFromMins, waitMins, rideMins };
 
   // ── Scheduled departure chips (next 5 departures that call here, wrap-aware) ──
-  const nextTimes = _nextTimes(trips.map(trip => trip.time), 5);
+  const nextTimes = _nextTimes(trips.map(trip => trip.time), 5, chipsFrom);
 
   // Badge
   const hex = (m.route.routeColor || 'aaaaaa').replace('#','').padStart(6,'0');

@@ -345,6 +345,32 @@ test('guided', 'wake lock and get-off alert', { date: '2026-12-22T15:00:00+03:00
   ck('the get-off alert sounds once', r.alerts === 1, r);
 });
 
+test('transfer', 'a change at one stop is a guided step that moves on', { date: '2026-12-22T12:00:00+03:00' }, async p => {
+  const r = await p.run(async () => {
+    const S = [...E('allStops').values()], o = {};
+    let hit = null;
+    for (let i = 0; i < S.length && !hit; i += 9) for (let j = 4; j < S.length && !hit; j += 37) {
+      const x = await E('planTrips')(S[i], S[j], { nowMins: 720, live: false, walkMatrix: async () => null });
+      const m = x?.list.find(m => m.isMultiLeg && m.leg1.alight.stopId === m.leg2.board.stopId);
+      if (m) hit = { m, a: S[i], b: S[j] };
+    }
+    if (!hit) return null;
+    await H.plan(hit.a, hit.b);
+    E('startGuidedTrip')(hit.m);
+    const g = E('guided'), { leg1, leg2 } = hit.m, banner = () => H.$('#guided-banner .g-primary').textContent;
+    const go = s => { E('lastUserPos = { lat: ' + s.lat + ', lng: ' + s.lng + ' }'); E('onGuidedPosition')(+s.lat, +s.lng); };
+    g.idx = g.steps.findIndex(s => s.type === 'RIDE'); E('guidedEnterStep')();
+    go(leg1.path.busStopList[leg1.alightIdx - 1]); go(leg1.alight);
+    o.changing = [g.steps[g.idx].type, banner()];
+    for (let k = leg2.boardIdx; k <= leg2.boardIdx + 3; k++) go(leg2.path.busStopList[k]);
+    o.riding = [g.steps[g.idx].type, g.steps[g.idx].path === leg2.path, banner()];
+    return o;
+  });
+  ck('a same-stop transfer exists in the data', !!r);
+  ck('arriving at the stop shows the change', r?.changing[0] === 'WAIT' && /^Transfer: wait at the same stop/.test(r.changing[1]), r);
+  ck('riding on moves to the second bus', r?.riding[0] === 'RIDE' && r.riding[1], r);
+});
+
 test('timers', 'stop refresh and tracker timers end with their view', { date: '2026-12-22T15:00:00+03:00' }, async p => {
   const r = await p.run(async () => {
     const o = {}, st = H.path('Ç3').busStopList, on = () => !!E('stopRefreshTimer') || !!E('openStopId') || !!E('_singleStopMarker');

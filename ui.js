@@ -3728,10 +3728,14 @@ function guidedRenderBanner() {
     icon = 'walk'; primary = step.toStop ? t('navWalkTo', { stop: esc(step.toStop.stopName) }) : t('navWalkToDest');
     secondary = t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
   } else if (step.type === 'TRANSFER') {
-    icon = 'transfer'; primary = step.sameStop ? t('navTransferSame', { stop: esc(step.toStop.stopName) }) : t('navTransferWalk', { stop: esc(step.toStop.stopName) });
-    secondary = step.sameStop ? t('navTransferSameSub') : t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
+    icon = 'transfer'; primary = t('navTransferWalk', { stop: esc(step.toStop.stopName) });
+    secondary = t('navWalkSecondary', { mins: step.walkMins }); actionLabel = t('navImHere');
   } else if (step.type === 'WAIT') {
-    icon = 'hourglass'; primary = t('navWaitAt', { stop: esc(step.boardStop.stopName) }); secondary = guidedWaitText(step); actionLabel = t('navIBoarded');
+    // A change of buses at the same stop (or across the road) is part of the wait.
+    const tr = step.transfer;
+    icon = tr ? 'transfer' : 'hourglass';
+    primary = t(!tr ? 'navWaitAt' : tr.sameStop ? 'navTransferSame' : 'navTransferWalk', { stop: esc(step.boardStop.stopName) });
+    secondary = guidedWaitText(step); actionLabel = t('navIBoarded');
   } else if (step.type === 'RIDE') {
     icon = 'bus'; primary = t('navRideTo', { stop: esc(step.alightStop.stopName) }); secondary = guidedRideText(step); actionLabel = t('navIGotOff');
   } else if (step.type === 'ARRIVED') {

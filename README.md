@@ -2,6 +2,10 @@
 
 A mobile-first progressive web app for Çanakkale's public bus network — trip planning, schedules, live bus positions and arrival estimates, all in a small static web app (`index.html`, `ui.js`, `core.js`, `sw.js`) with no app store required.
 
+[![17HatSefer tanıtım filmini izle (60 saniye, sesli)](screenshots/film-tr.webp)](https://kaangultekin.net/assets/videos/17hatsefer-film-tr.mp4)
+
+▶ [Tanıtım filmini izle](https://kaangultekin.net/assets/videos/17hatsefer-film-tr.mp4) (60 saniye, sesli)
+
 ![Default Tab](screenshots/map.png)
 
 ---

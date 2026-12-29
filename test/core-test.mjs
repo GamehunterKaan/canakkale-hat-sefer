@@ -853,7 +853,8 @@ console.log('\n── route slices on a looping shape ──\n');
   ck('nothing to draw against the direction or without stops', !core.routeSliceCoords(LOOP, 4, 1).length && !core.routeSliceCoords(LOOP, -1, 2).length && !core.routeSliceCoords(null, 0, 1).length);
   const bus = core.liveBusesOnPath(LOOP, [{ id: 'b', yon: '0', lat: 40.112, lng: up, aci: 1 }])[0];
   ck('a stop nearer the way back does not drag the ones after it there', bus.stopIdx === 3, String(bus.stopIdx));
-  // The shipped shapes. A few stops really are off their line's shape (Ç4 Ekspres's second ANAFARTALAR KAMPÜSÜ).
+  // The shipped shapes. A few stops really are off their line's shape. (Ç4 Ekspres's stray second Anafartalar
+  // Kampüsü was one; buildNetwork now drops it.)
   let stopsN = 0, off = 0, long = [];
   for (const { path: p } of core.getPathCache()) p.busStopList.forEach((s, i, st) => {
     if (i + 1 === st.length) return;

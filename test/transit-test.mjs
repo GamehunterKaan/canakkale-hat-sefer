@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import vm from 'node:vm';
-import { NETWORK_URL, LINES_PAGE, lineUrl, printUrl, parseLinePage, parseLinesIndex, buildNetwork, buildSchedules,
+import { NETWORK_URL, LINES_PAGE, lineUrl, printUrl, parseLinePage, parseLinesIndex, buildNetwork, misplacedStops, buildSchedules,
   validateSchedules, jsonObjectAt, cleanColumn, tableToBlock } from '../scripts/lib/ulasim.mjs';
 import { refreshTransit, sameData, lostDirections, shrunk } from '../scripts/lib/transit-refresh.mjs';
 import { scheduleHealth, STR, scheduleForDay, createT, schedDepartures, _schedFrame, _tmMin,
@@ -39,7 +39,8 @@ const departures = d => [...new Set([...(d?.times || []), ...(d?.trips || []).fi
 const root = mkdtempSync(join(tmpdir(), 'transit-test-'));
 try {
   // ── Builder ───────────────────────────────────────────────────────────────
-  const network = buildNetwork(JSON.parse(networkText));
+  const networkWarnings = [];
+  const network = buildNetwork(JSON.parse(networkText), networkWarnings);
   const lines = new Map(slugs.map(s => [s, parseLinePage(pages.get(s), s)]));
   const { schedules, warnings } = buildSchedules(network, lines);
   const weekday = schedules.find(s => s.kind === 'weekday'), weekend = schedules.find(s => s.kind === 'weekend');
@@ -67,6 +68,32 @@ try {
     assert.ok(entries.length > 0);
     assert.ok(entries.every(e => network.paths.some(p => p.path.displayRouteCode === e.routeCode
       && p.path.direction === String(e.direction) && p.path.busStopList.some(s => s.stopId === stopId))));
+  });
+
+  await test('a stop listed again far off its route is dropped; a loop that really calls twice keeps both calls', () => {
+    const raw = JSON.parse(networkText);
+    const listed = (slug, yon) => raw.yonler.find(y => raw.hatlar[y.hat].slug === slug && String(y.yon) === yon).duraklar.map(k => raw.duraklar[k].id);
+    const stops = (slug, yon) => network.paths.find(p => p.path.slug === slug && p.path.direction === yon).path.busStopList;
+    // Ç4 Ekspres direction 1: Anafartalar Kampüsü (84) again between two campus stops.
+    const c4 = stops('c4-ekspres', '1');
+    assert.equal(listed('c4-ekspres', '1').length, 27);
+    assert.equal(c4.length, 26);
+    assert.deepEqual(c4.filter(s => s.stopId === '84').map(s => s.seq), ['4']);
+    assert.deepEqual(c4.map(s => s.seq), c4.map((_, i) => String(i + 1)));
+    assert.deepEqual(networkWarnings, ['Ç4 Ekspres direction 1: dropped stop 25, Anafartalar Kampüsü (84), '
+      + 'listed again far off the route between Mühendislik Fakültesi and Ardes Yurt']);
+    // Ç5 direction 1 calls at Kerime Sultan Yurt (434) twice on its loop; Ç5 and Ç10 end where they began.
+    assert.equal(stops('c5', '1').filter(s => s.stopId === '434').length, 2);
+    // No other direction loses or reorders a stop.
+    for (const { path } of network.paths) if (path.path_code !== 'c4-ekspres-1')
+      assert.deepEqual(path.busStopList.map(s => s.stopId), listed(path.slug, path.direction), path.path_code);
+    // The rule itself: a far repeat between close neighbours goes; a near or first one stays.
+    const at = (id, lat, lng) => ({ id, lat, lng });
+    const line = [at('a', 40.10, 26.40), at('b', 40.11, 26.40), at('c', 40.12, 26.40), at('d', 40.121, 26.40)];
+    assert.deepEqual(misplacedStops([...line.slice(0, 3), at('a', 40.10, 26.40), at('g', 40.09, 26.40)]), []); // its neighbours are far apart too
+    assert.deepEqual(misplacedStops([line[0], line[1], line[2], at('a', 40.10, 26.40), at('e', 40.1205, 26.40), line[3]]), [3]);
+    assert.deepEqual(misplacedStops([line[0], line[1], at('x', 40.15, 26.40), line[2], line[3]]), []); // not listed before
+    assert.deepEqual(misplacedStops([line[0], line[1], line[2], line[3], at('c', 40.1201, 26.40), at('f', 40.1203, 26.40)]), []); // calls again nearby
   });
 
   await test('every line page yields timetables that validate', () => {

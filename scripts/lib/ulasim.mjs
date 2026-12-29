@@ -205,10 +205,34 @@ export function validateNetwork(ag) {
   return errors;
 }
 
+// A stop the source lists a second time in one direction, far from both of
+// its neighbours while they are close to each other: the bus cannot detour
+// there and back. Ç4 Ekspres direction 1 lists Anafartalar Kampüsü again
+// between two campus stops 190 m apart, 4.6 km from both. A loop line that
+// really calls twice (Ç5's Kerime Sultan Yurt, the ends of Ç5 and Ç10) has a
+// near neighbour, so it keeps both calls.
+export const MISPLACED_FAR_M = 1000;
+const metres = (a, b) => {
+  const r = Math.PI / 180, x = Math.sin((b.lat - a.lat) * r / 2) ** 2
+    + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lng - a.lng) * r / 2) ** 2;
+  return 2 * 6371e3 * Math.asin(Math.sqrt(x));
+};
+export function misplacedStops(stops) {
+  const out = [];
+  stops.forEach((s, i) => {
+    const prev = stops[i - 1], next = stops[i + 1];
+    if (!prev || !next || !stops.slice(0, i).some(o => o.id === s.id)) return;
+    const back = metres(prev, s), on = metres(s, next), skip = metres(prev, next);
+    if (back >= MISPLACED_FAR_M && on >= MISPLACED_FAR_M && skip * 3 < Math.min(back, on)) out.push(i);
+  });
+  return out;
+}
+
 // Same shape as the frozen Kentkart copy it replaces, so the app keeps
 // reading it unchanged: route codes are the site's ("Ç960", "Ç11K Ekspres"),
-// stop ids are shared with Kentkart's.
-export function buildNetwork(ag) {
+// stop ids are shared with Kentkart's. Misplaced stops are dropped, each with
+// a line in `warnings`, so a new error in the source is noticed.
+export function buildNetwork(ag, warnings = []) {
   const errors = validateNetwork(ag);
   if (errors.length) throw new Error(errors.join('\n'));
   const routes = ag.hatlar.map(h => {
@@ -219,10 +243,12 @@ export function buildNetwork(ag) {
   const stopById = new Map(ag.duraklar.map(s => [s.id, s]));
   const paths = ag.yonler.map(y => {
     const route = routes[y.hat];
-    const busStopList = y.duraklar.map((k, i) => {
-      const s = ag.duraklar[k];
-      return { seq: String(i + 1), stopId: s.id, stopName: s.ad, lat: s.lat, lng: s.lng, arrival_offset: 0, departure_offset: 0 };
-    });
+    const listed = y.duraklar.map(k => ag.duraklar[k]);
+    const drop = new Set(misplacedStops(listed));
+    for (const i of drop) warnings.push(`${route.displayRouteCode} direction ${y.yon}: dropped stop ${i + 1}, `
+      + `${listed[i].ad} (${listed[i].id}), listed again far off the route between ${listed[i - 1].ad} and ${listed[i + 1].ad}`);
+    const busStopList = listed.filter((_, i) => !drop.has(i)).map((s, i) =>
+      ({ seq: String(i + 1), stopId: s.id, stopName: s.ad, lat: s.lat, lng: s.lng, arrival_offset: 0, departure_offset: 0 }));
     return {
       route,
       path: { headSign: y.baslik || route.displayRouteCode, displayRouteCode: route.displayRouteCode, slug: route.slug,

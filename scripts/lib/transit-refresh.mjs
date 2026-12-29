@@ -88,7 +88,7 @@ export async function refreshTransit({ outputDir = 'data', diagnosticsDir = 'tmp
     netSource.fetched = true;
     writeFileSync(join(diagnosticsDir, 'network.json'), text);
     netSource.sha256 = sha256(text);
-    network = buildNetwork(JSON.parse(text));
+    network = buildNetwork(JSON.parse(text), report.warnings);
     const last = fromSite(oldStops);
     if (last && (shrunk(network.routes.length, last.routes.length) || shrunk(network.stops.length, last.stops.length)))
       throw new Error(`network shrank to ${network.routes.length} lines and ${network.stops.length} stops, from ${last.routes.length} and ${last.stops.length}`);
